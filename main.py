@@ -12,13 +12,16 @@ from typing import Optional, List
 import click
 import typer
 from rich.console import Console
-from rich.table import Table
 
 from core.database import DatabaseManager
 from core.network_scanner import NetworkScanner
 from core.web_scanner import WebScanner
 from core.report_generator import HTMLReportGenerator
 from utils.logger import attach_file_handler, logger
+
+#: Single source of truth for the release version (also printed by --version).
+__version__ = "2.2.0"
+
 
 class AuthType(str, Enum):
     """Authentication protocol used for deep connection collection."""
@@ -60,6 +63,13 @@ def get_db_path() -> Path:
 def get_log_path() -> Path:
     """Get the log file path."""
     return get_app_data_dir() / "secappliance.log"
+
+
+def _version_callback(value: bool) -> None:
+    """Print the version and exit before any required-option validation runs."""
+    if value:
+        typer.echo(f"SecAppliance {__version__}")
+        raise typer.Exit()
 
 
 def parse_ports(port_string: str) -> List[int]:
@@ -106,6 +116,10 @@ def scan(
     ),
     username: Optional[str] = typer.Option(
         None, "--username", "-u", help="Remote SSH/WinRM username"
+    ),
+    version: bool = typer.Option(
+        False, "--version", callback=_version_callback, is_eager=True,
+        help="Show the SecAppliance version and exit."
     ),
     auth_type: AuthType = typer.Option(
         AuthType.winrm, "--auth-type", "-a", help="Authentication protocol to use for deep collection."
