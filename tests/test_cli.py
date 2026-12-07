@@ -26,14 +26,13 @@ def test_missing_target_is_an_error():
     assert result.exit_code != 0
 
 
-def test_offline_flag_is_documented():
-    result = runner.invoke(app, ["--help"])
-    assert result.exit_code == 0
-    assert "--offline" in result.output
+def test_offline_flag_is_registered_and_opt_in():
+    """Assert the option on the command itself, not on rendered help text.
 
-
-def test_offline_flag_defaults_to_online():
-    """Online lookups stay the default; --offline is opt-in."""
+    Help output is laid out by rich, so its exact string form depends on the
+    terminal width and colour settings (it collapses on a narrow, non-tty CI
+    runner). The command signature is the stable contract.
+    """
     import inspect
 
     from main import scan
