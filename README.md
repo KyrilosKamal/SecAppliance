@@ -153,6 +153,10 @@ This project underwent a rigorous 25-point architectural and security review. Al
 
 **To read the detailed decisions, trade-offs, and verification methods for every fix (including DB indexes, concurrency locks, and event-loop blocking), please see [REVIEW_FIXES.md](REVIEW_FIXES.md).**
 
+### Latest Updates (v2.3.1)
+
+- **CI fix**: the `--offline` test asserted on rendered `--help` text, which rich lays out according to terminal width and colour settings and which collapsed on a narrow non-tty CI runner. The option is now asserted on the command signature instead, which is the stable contract.
+
 ### Latest Updates (v2.3.0)
 
 - **Online by Default, Offline as Guaranteed Fallback**: Online CIRCL lookups remain the default CVE source and the bundled offline signatures are always evaluated, so a scan never loses its CVE findings when the network or the public API is unavailable. A new `--offline` flag disables the online layer entirely for air-gapped or privacy-sensitive environments.
