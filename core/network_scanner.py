@@ -41,7 +41,7 @@ async def is_local(target: str) -> bool:
 class NetworkScanner:
     def __init__(self, db_manager: DatabaseManager, max_concurrent: int = 200, timeout: float = 3.0, verbose: bool = False,
                  accept_unknown_hosts: bool = False, accept_invalid_certs: bool = False, force: bool = False,
-                 allow_insecure_winrm_http: bool = False):
+                 allow_insecure_winrm_http: bool = False, offline: bool = False):
         """
         Initialize the network scanner.
 
@@ -54,6 +54,8 @@ class NetworkScanner:
             accept_invalid_certs: Passed to RemoteCollector (WinRM cert validation).
             force: Allow scanning CIDR ranges larger than /16.
             allow_insecure_winrm_http: Passed to RemoteCollector (allow plaintext HTTP WinRM).
+            offline: Skip all outbound CIRCL lookups and rely on the offline
+                signature mapping only.
         """
         self.db = db_manager
         self.max_concurrent = max_concurrent
@@ -64,6 +66,10 @@ class NetworkScanner:
         self.accept_invalid_certs = accept_invalid_certs
         self.force = force
         self.allow_insecure_winrm_http = allow_insecure_winrm_http
+        self.offline = offline
+        # Outbound CIRCL request counters; the report uses them to say whether
+        # the online layer produced the data or the offline fallback did.
+        self.lookup_stats: Dict[str, int] = {"calls": 0, "errors": 0}
         # Created lazily on the first banner with an online CVE lookup and closed
         # by scan_targets; None means no request has been made yet.
         self.session: Optional[aiohttp.ClientSession] = None
@@ -122,7 +128,12 @@ class NetworkScanner:
         """Look the banners up on CIRCL and store the findings for one host.
 
         Enrichment is best-effort: any failure is logged and the scan continues.
+        With --offline no request is made at all; the offline signatures in the
+        report remain the fallback source.
         """
+        if self.offline:
+            logger.debug("Online CVE lookup disabled (--offline); using offline signatures only")
+            return
         try:
             session = await self._get_session()
             findings: List[Dict[str, Any]] = []
@@ -135,7 +146,9 @@ class NetworkScanner:
                 if key in seen_keys:
                     continue
                 seen_keys.add(key)
-                findings.extend(await lookup_with_cache(session, self.db, banner))
+                findings.extend(
+                    await lookup_with_cache(session, self.db, banner, stats=self.lookup_stats)
+                )
 
             # One row per CVE per host, even when several ports share a banner.
             unique: Dict[str, Dict[str, Any]] = {}
@@ -524,5 +537,20 @@ class NetworkScanner:
                     progress.update(task_id, advance=len(batch))
         finally:
             await self.close()
+            await self._record_lookup_status(scan_id)
 
         logger.info("Network scanning and connection collection completed.")
+
+    async def _record_lookup_status(self, scan_id: Optional[int]) -> None:
+        """Persist whether the online layer worked or the offline fallback applied."""
+        if not scan_id:
+            return
+        try:
+            await self.db.record_online_lookup(
+                scan_id,
+                calls=self.lookup_stats.get("calls", 0),
+                errors=self.lookup_stats.get("errors", 0),
+                disabled=self.offline,
+            )
+        except Exception as e:
+            logger.warning(f"Could not record online lookup status for scan {scan_id}: {e}")

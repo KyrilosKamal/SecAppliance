@@ -22,7 +22,7 @@ class WebScanner:
     #: Conventional HTTPS ports: assumed TLS without spending a probe handshake.
     KNOWN_TLS_PORTS = frozenset({443, 8443})
 
-    def __init__(self, db_manager: DatabaseManager, signatures_path: str = "config/signatures.json", timeout: int = 10, accept_invalid_certs: bool = False, tls_probe_timeout: float = 3.0):
+    def __init__(self, db_manager: DatabaseManager, signatures_path: str = "config/signatures.json", timeout: int = 10, accept_invalid_certs: bool = False, tls_probe_timeout: float = 3.0, offline: bool = False):
         """
         Initialize the web scanner.
 
@@ -34,12 +34,17 @@ class WebScanner:
                 fetching headers. When False (default), certificates are verified.
             tls_probe_timeout: Timeout in seconds for the TLS handshake probe used
                 to detect HTTPS on ports other than 443/8443.
+            offline: Skip the outbound CIRCL lookup for Server headers and rely on
+                the offline signature mapping only.
         """
         self.db = db_manager
         self.timeout = aiohttp.ClientTimeout(total=timeout)
         self.signatures = self._load_signatures(signatures_path)
         self.accept_invalid_certs = accept_invalid_certs
         self.tls_probe_timeout = tls_probe_timeout
+        self.offline = offline
+        # Outbound CIRCL request counters shared with the report's provenance note.
+        self.lookup_stats: Dict[str, int] = {"calls": 0, "errors": 0}
         self.session: Optional[aiohttp.ClientSession] = None
         # (host, port) -> whether that service speaks TLS, so each port is probed once
         self._tls_cache: Dict[Tuple[str, int], bool] = {}
@@ -396,10 +401,13 @@ class WebScanner:
                     logger.debug(f"No web vulnerabilities found on {url}")
 
                 # Additional layer: online CVE enrichment from the Server header.
-                # Failure here must never fail the scan.
-                if server_header and scan_id:
+                # Failure here must never fail the scan. With --offline the
+                # offline signatures in the report are the only CVE source.
+                if server_header and scan_id and not self.offline:
                     try:
-                        online = await lookup_with_cache(self.session, self.db, server_header)
+                        online = await lookup_with_cache(
+                            self.session, self.db, server_header, stats=self.lookup_stats
+                        )
                     except Exception as lookup_err:
                         logger.warning(f"Online CVE lookup skipped for {url}: {lookup_err}")
                         online = []
@@ -438,9 +446,22 @@ class WebScanner:
         hosts = await self.db.get_hosts(scan_id)
         if not hosts:
             logger.warning(f"No hosts stored for scan {scan_id}; nothing to web-scan.")
+            if self.offline:
+                await self.db.record_online_lookup(scan_id, calls=0, errors=0, disabled=True)
             return
 
         for row in hosts:
             await self.scan_host(row["ip_address"], ports, scan_id)
+
+        # Merge this layer's request counters into the scan's provenance record.
+        try:
+            await self.db.record_online_lookup(
+                scan_id,
+                calls=self.lookup_stats.get("calls", 0),
+                errors=self.lookup_stats.get("errors", 0),
+                disabled=self.offline,
+            )
+        except Exception as e:
+            logger.warning(f"Could not record online lookup status for scan {scan_id}: {e}")
 
         logger.info("Web scanning completed.")

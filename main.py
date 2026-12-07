@@ -139,6 +139,9 @@ def scan(
     allow_insecure_winrm_http: bool = typer.Option(
         False, "--allow-insecure-winrm-http", help="Allow WinRM over plaintext HTTP on port 5985 (NTLM credentials are sent unencrypted). WinRM uses HTTPS on port 5986 by default."
     ),
+    offline: bool = typer.Option(
+        False, "--offline", help="Disable online CVE lookups (no banner data leaves the machine) and rely solely on the local signature database."
+    ),
 ):
     """
     Scan a target network for vulnerabilities.
@@ -206,8 +209,10 @@ def scan(
         scan_id = None
         try:
             # Create scan record
-            scan_id = await db.create_scan(target)
+            scan_id = await db.create_scan(target, cve_mode="offline" if offline else "online")
             console.print(f"[green]Scan started with ID: {scan_id}[/green]")
+            if offline:
+                console.print("[cyan]Offline mode: CIRCL lookups disabled, using local signatures only.[/cyan]")
 
             # Network scan and connection collection
             console.print("[cyan]Starting network scan and connection collection...[/cyan]")
@@ -220,12 +225,15 @@ def scan(
                 accept_invalid_certs=accept_invalid_certs,
                 force=force,
                 allow_insecure_winrm_http=allow_insecure_winrm_http,
+                offline=offline,
             )
             await network_scanner.scan_targets([target], scan_id, ports_list, credentials)
 
             # Web scan
             console.print("[cyan]Starting web scan...[/cyan]")
-            async with WebScanner(db, accept_invalid_certs=accept_invalid_certs) as web_scanner:
+            async with WebScanner(
+                db, accept_invalid_certs=accept_invalid_certs, offline=offline
+            ) as web_scanner:
                 await web_scanner.scan_targets([target], ports=web_ports_list, scan_id=scan_id)
 
             # Mark the scan complete before generating the report so the recorded
