@@ -19,7 +19,10 @@ def _resolve_path(path: str) -> Path:
 
 
 class WebScanner:
-    def __init__(self, db_manager: DatabaseManager, signatures_path: str = "config/signatures.json", timeout: int = 10, accept_invalid_certs: bool = False):
+    #: Conventional HTTPS ports: assumed TLS without spending a probe handshake.
+    KNOWN_TLS_PORTS = frozenset({443, 8443})
+
+    def __init__(self, db_manager: DatabaseManager, signatures_path: str = "config/signatures.json", timeout: int = 10, accept_invalid_certs: bool = False, tls_probe_timeout: float = 3.0):
         """
         Initialize the web scanner.
 
@@ -29,12 +32,17 @@ class WebScanner:
             timeout: Timeout in seconds for HTTP requests.
             accept_invalid_certs: When True, skip TLS certificate validation when
                 fetching headers. When False (default), certificates are verified.
+            tls_probe_timeout: Timeout in seconds for the TLS handshake probe used
+                to detect HTTPS on ports other than 443/8443.
         """
         self.db = db_manager
         self.timeout = aiohttp.ClientTimeout(total=timeout)
         self.signatures = self._load_signatures(signatures_path)
         self.accept_invalid_certs = accept_invalid_certs
+        self.tls_probe_timeout = tls_probe_timeout
         self.session: Optional[aiohttp.ClientSession] = None
+        # (host, port) -> whether that service speaks TLS, so each port is probed once
+        self._tls_cache: Dict[Tuple[str, int], bool] = {}
         # Track processed vulnerabilities to avoid duplicates
         self.processed_vulns: Set[Tuple[str, int, str]] = set()
 
@@ -75,6 +83,47 @@ class WebScanner:
             context.check_hostname = False
             context.verify_mode = ssl.CERT_NONE
         return context
+
+    async def _is_tls_port(self, host: str, port: int) -> bool:
+        """Return True when the service on ``port`` speaks TLS.
+
+        Ports 443/8443 are assumed TLS without a probe. Every other port is probed
+        with a short unverified handshake, so HTTPS on a non-standard port is
+        detected instead of being assumed to be plain HTTP. Results are cached per
+        (host, port) for the lifetime of the scanner.
+        """
+        if port in self.KNOWN_TLS_PORTS:
+            return True
+
+        key = (host, port)
+        cached = self._tls_cache.get(key)
+        if cached is not None:
+            return cached
+
+        context = self._get_ssl_context(verify=False)
+        tls = False
+        writer = None
+        try:
+            _, writer = await asyncio.wait_for(
+                asyncio.open_connection(host, port, ssl=context, server_hostname=host),
+                timeout=self.tls_probe_timeout,
+            )
+            tls = True
+        except (OSError, asyncio.TimeoutError) as exc:
+            # Refused/reset connections and non-TLS replies both mean plain HTTP.
+            logger.debug(f"No TLS detected on {host}:{port}: {exc}")
+        except Exception as exc:
+            logger.debug(f"TLS probe failed for {host}:{port}: {exc}")
+        finally:
+            if writer is not None:
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except Exception:
+                    pass
+
+        self._tls_cache[key] = tls
+        return tls
 
     async def check_headers(self, host: str, port: int, is_https: bool) -> Tuple[List[Dict[str, str]], Optional[str]]:
         """
@@ -293,8 +342,9 @@ class WebScanner:
         seen_cves: Set[str] = set()
 
         for port in ports:
-            # Determine if we should use HTTPS based on common SSL ports
-            is_https = port in [443, 8443]
+            # Detect the scheme rather than assuming it from the port number, so
+            # HTTPS on a non-standard port is scanned as TLS instead of plaintext.
+            is_https = await self._is_tls_port(host, port)
             url = f"{'https' if is_https else 'http'}://{host}:{port}"
 
             try:
@@ -312,8 +362,14 @@ class WebScanner:
                 # here so the batch call stays a plain INSERT.
                 vuln_rows = []
                 for finding in all_findings:
-                    # Determine if we have a title from the finding, otherwise generate one
-                    title = finding.get("header", finding.get("type", "Web Vulnerability"))
+                    # Prefer the specific human-readable label: header findings set
+                    # "header", SSL findings set "detail" (e.g. "SSL Certificate
+                    # Expired"); only fall back to the machine type otherwise.
+                    title = (
+                        finding.get("header")
+                        or finding.get("detail")
+                        or finding.get("type", "Web Vulnerability")
+                    )
 
                     # Add port/protocol info to the title for better context
                     protocol = "https" if is_https else "http"
