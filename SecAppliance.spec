@@ -1,5 +1,15 @@
 # -*- mode: python ; coding: utf-8 -*-
-
+#
+# PyInstaller spec for a single-file executable.
+#
+# `onefile=True` makes the EXE below self-contained (datas and binaries are
+# bundled and unpacked to a temporary _MEIPASS directory at runtime), which is
+# what the code expects: core/report_generator.py reads config/ and
+# reporting/templates/ through sys._MEIPASS.
+#
+# A COLLECT step is intentionally absent: COLLECT belongs to onedir builds and
+# cannot be combined with onefile=True. If you ever want an onedir build
+# instead, drop `onefile=True` from EXE and re-add a COLLECT block.
 
 a = Analysis(
     ['main.py'],
@@ -22,7 +32,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='SecAppliance_fixed',
+    name='SecAppliance',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -35,14 +45,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    onefile=True,  # Added to create a single executable file
+    onefile=True,
 )
-coll = COLLECT(
-    exe,
-    a.binaries,
-    a.zipfiles,
-    a.datas,
-    strip=False,
-    upx=True,
-    upx_exclude=[],
-    name='SecAppliance')

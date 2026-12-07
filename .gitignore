@@ -1,11 +1,20 @@
-data/*.db
+# Runtime state (scan DB and logs) lives in the per-user data directory
+# (%LOCALAPPDATA%\SecAppliance or ~/.local/share/SecAppliance), not in the repo.
 reports/
 *.log
 __pycache__/
 .venv/
-.pytest_cache
+.pytest_cache/
 *.pyc
 *.pyo
 *.pyd
 .DS_Store
 *.mp4
+
+# Local scratch space and build artifacts
+.tmp/
+tmpdeps/
+tests_scratch/
+pytest_tmp/
+build/
+dist/
