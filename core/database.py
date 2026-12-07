@@ -51,6 +51,18 @@ class DatabaseManager:
             await self.connection.close()
             logger.info("Database connection closed.")
 
+    async def _ensure_column(self, table: str, column: str, decl: str) -> None:
+        """Add a column only when it is missing.
+
+        SQLite has no ``ADD COLUMN IF NOT EXISTS``, so the existing schema is
+        inspected first. Unlike a bare try/except around ALTER, this cannot
+        silently swallow a genuine schema error.
+        """
+        cursor = await self.connection.execute(f"PRAGMA table_info({table})")
+        existing = {row[1] for row in await cursor.fetchall()}
+        if column not in existing:
+            await self.connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+
     async def initialize_tables(self) -> None:
         """Create tables if they do not exist."""
         if not self.connection:
@@ -191,6 +203,13 @@ class DatabaseManager:
                     CREATE INDEX IF NOT EXISTS idx_derived_ports_scan_id ON derived_ports(scan_id)
                 """)
 
+                # CVE layer provenance: which source the run asked for
+                # ('online' or 'offline') and how the online layer actually
+                # behaved ('ok', 'unavailable', 'disabled'). The report uses this
+                # to state whether offline signatures were the fallback.
+                await self._ensure_column("scans", "cve_mode", "TEXT")
+                await self._ensure_column("scans", "online_status", "TEXT")
+
                 await self.connection.commit()
                 logger.info("Database tables initialized successfully.")
             except Exception as e:
@@ -198,12 +217,13 @@ class DatabaseManager:
                 await self.connection.rollback()
                 raise
 
-    async def create_scan(self, target_range: str) -> int:
+    async def create_scan(self, target_range: str, cve_mode: str = "online") -> int:
         """
         Create a new scan record.
 
         Args:
             target_range: The target IP range (e.g., '192.168.1.0/24').
+            cve_mode: Requested CVE source, 'online' (default) or 'offline'.
 
         Returns:
             The ID of the newly created scan.
@@ -216,17 +236,73 @@ class DatabaseManager:
                 start_time = datetime.now(timezone.utc).isoformat()
                 cursor = await self.connection.execute(
                     """
-                    INSERT INTO scans (target_range, status, start_time)
-                    VALUES (?, ?, ?)
+                    INSERT INTO scans (target_range, status, start_time, cve_mode)
+                    VALUES (?, ?, ?, ?)
                     """,
-                    (target_range, "running", start_time)
+                    (target_range, "running", start_time, cve_mode)
                 )
                 await self.connection.commit()
                 scan_id = cursor.lastrowid
-                logger.info(f"Created scan record with ID {scan_id} for target range {target_range}")
+                logger.info(
+                    f"Created scan record with ID {scan_id} for target range "
+                    f"{target_range} (CVE mode: {cve_mode})"
+                )
                 return scan_id
             except Exception as e:
                 logger.error(f"Failed to create scan: {e}")
+                await self.connection.rollback()
+                raise
+
+    async def record_online_lookup(self, scan_id: int, calls: int, errors: int,
+                                   disabled: bool = False) -> str:
+        """Record how the online CVE layer behaved during a scan.
+
+        The online layer is the default source; the offline signatures are the
+        guaranteed fallback. This records which of the two actually produced the
+        report's data so the report can say so.
+
+        Args:
+            scan_id: The scan being updated.
+            calls: Number of outbound CIRCL requests attempted.
+            errors: Number of those that failed.
+            disabled: True when --offline was used and no call was attempted.
+
+        Returns:
+            The resulting status: 'disabled', 'unavailable' or 'ok'.
+        """
+        if not self.connection:
+            raise RuntimeError("Database not connected. Call connect() first.")
+
+        async with self._write_lock:
+            try:
+                cursor = await self.connection.execute(
+                    "SELECT online_status FROM scans WHERE id = ?", (scan_id,)
+                )
+                row = await cursor.fetchone()
+                current = row[0] if row else None
+
+                if disabled:
+                    status = "disabled"
+                elif calls == 0:
+                    # Nothing to look up. Keep a previous failure verdict rather
+                    # than letting a later scanner silently upgrade it.
+                    status = "unavailable" if current == "unavailable" else (current or "ok")
+                elif errors >= calls:
+                    status = "unavailable"
+                else:
+                    status = "ok"
+
+                await self.connection.execute(
+                    "UPDATE scans SET online_status = ? WHERE id = ?", (status, scan_id)
+                )
+                await self.connection.commit()
+                logger.info(
+                    f"Scan {scan_id} online CVE status: {status} "
+                    f"({calls - errors}/{calls} requests succeeded)"
+                )
+                return status
+            except Exception as e:
+                logger.error(f"Failed to record online lookup status for scan {scan_id}: {e}")
                 await self.connection.rollback()
                 raise
 
@@ -277,7 +353,7 @@ class DatabaseManager:
         try:
             cursor = await self.connection.execute(
                 """
-                SELECT id, target_range, status, start_time, end_time
+                SELECT id, target_range, status, start_time, end_time, cve_mode, online_status
                 FROM scans
                 WHERE id = ?
                 """,
@@ -290,7 +366,9 @@ class DatabaseManager:
                     "target_range": row[1],
                     "status": row[2],
                     "start_time": row[3],
-                    "end_time": row[4]
+                    "end_time": row[4],
+                    "cve_mode": row[5] or "online",
+                    "online_status": row[6],
                 }
             return None
         except Exception as e:
