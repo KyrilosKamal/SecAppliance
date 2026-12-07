@@ -26,6 +26,23 @@ def test_missing_target_is_an_error():
     assert result.exit_code != 0
 
 
+def test_offline_flag_is_documented():
+    result = runner.invoke(app, ["--help"])
+    assert result.exit_code == 0
+    assert "--offline" in result.output
+
+
+def test_offline_flag_defaults_to_online():
+    """Online lookups stay the default; --offline is opt-in."""
+    import inspect
+
+    from main import scan
+
+    option = inspect.signature(scan).parameters["offline"].default
+    assert option.param_decls == ("--offline",)
+    assert option.default is False
+
+
 @pytest.mark.parametrize(
     "spec,expected",
     [
