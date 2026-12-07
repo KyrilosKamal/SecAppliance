@@ -386,6 +386,10 @@ class HTMLReportGenerator:
             # Reported as its own KPI: these are OSINT product/version matches and
             # must not silently inflate the offline-signature total or risk score.
             "online_cves_count": len(online_cves),
+            # Which CVE source produced this report: online lookups are the
+            # default, offline signatures are the always-available fallback.
+            "cve_mode": scan_data.get("cve_mode") or "online",
+            "online_status": scan_data.get("online_status"),
             "recommendations": recommendations,
             "report_generated_date": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "assessor": "SecAppliance Automated Scanner"

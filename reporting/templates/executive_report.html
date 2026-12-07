@@ -187,6 +187,15 @@
         <section class="cve-details">
             <h2 class="section-title">Online CVE Findings (CIRCL)</h2>
             <p class="no-traffic-text">Product and version matches resolved online against the CIRCL Vulnerability-Lookup API. This is an additional layer; the offline signature mapping above remains authoritative.</p>
+            {% if cve_mode == 'offline' or online_status == 'disabled' %}
+            <div class="no-traffic-container">
+                <p class="no-traffic-text"><strong>Offline mode.</strong> Online lookups were disabled for this scan, so no banner data left the machine. Findings above come from the local signature database only.</p>
+            </div>
+            {% elif online_status == 'unavailable' %}
+            <div class="no-traffic-container">
+                <p class="no-traffic-text"><strong>Online lookup unavailable.</strong> The CIRCL API could not be reached during this scan, so the report fell back to the local signature database. Offline findings above are complete; online results may be missing.</p>
+            </div>
+            {% endif %}
             {% if online_cves %}
             <div class="traffic-container">
                 <table class="traffic-table">
