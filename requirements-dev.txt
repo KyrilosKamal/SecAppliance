@@ -1,0 +1,4 @@
+# Development-only dependencies: needed to run the test suite, not to run the
+# scanner itself. Install with:
+#   pip install -r requirements.txt -r requirements-dev.txt
+pytest==9.2.0
