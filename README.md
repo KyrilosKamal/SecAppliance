@@ -13,13 +13,14 @@
 
 
 ##  Key Features
-- Async Scanning**: High-performance, asynchronous scanning engine for rapid target assessment.
-- Offline CVE Mapping**: Localized, signature-based vulnerability detection requiring no external API dependencies.
+- **Async Scanning**: High-performance, asynchronous scanning engine for rapid target assessment.
+- **Offline CVE Mapping**: Localized, signature-based vulnerability detection requiring no external API dependencies.
 - **🌐 Online CVE Lookup**: Resolves service banners and headers against the CIRCL Vulnerability-Lookup API for live CVE discovery.
-- Credentialed Audit Mode**: Supports SSH and WinRM for deep, authenticated configuration auditing.
-- HTML Reporting**: Automated, professional-grade executive reports in HTML format.
-- CLI Interface**: Intuitive command-line interface for seamless integration into automation workflows.
-- Secure by Default**: SSH host keys are verified against `known_hosts`, and WinRM/web TLS certificates are validated by default. Passwords are never accepted via CLI arguments.
+- **Credentialed Audit Mode**: Supports SSH and WinRM for deep, authenticated configuration auditing.
+- **HTML Reporting**: Automated, professional-grade executive reports in HTML format.
+- **Connection Status Reporting**: Reports distinguish `success`, `skipped` (remote target, no credentials), `failed` (remote management unreachable or credentials rejected), `permission_denied` (insufficient local privileges), and `no_data` instead of collapsing every outcome into "failed".
+- **CLI Interface**: Intuitive command-line interface for seamless integration into automation workflows.
+- **Secure by Default**: SSH host keys are verified against `known_hosts`, and WinRM/web TLS certificates are validated by default. Passwords are never accepted via CLI arguments.
 
 ## Prerequisites
 - Python **3.11** or higher. The pinned dependency set requires it (`platformdirs` 4.14.5 needs 3.11+; `click` 8.5.1, `aiohttp` 3.14.5, and `typer` 0.28.0 need 3.10+).
@@ -69,6 +70,12 @@ active. If you prefer not to activate it, call the interpreter directly:
    ```
    *(All dependencies are strictly pinned for reproducible builds. To upgrade, test, and re-pin deliberately).*
 
+   The scanner itself needs only `requirements.txt`. To run the test suite, install the development requirements as well:
+   ```bash
+   pip install -r requirements-dev.txt
+   python -m pytest -q
+   ```
+
 ## CLI Usage
 
 ```bash
@@ -88,6 +95,7 @@ python main.py [OPTIONS]
 | `--accept-invalid-certs` | bool | Skip TLS validation for WinRM/web checks (insecure) | False |
 | `--allow-insecure-winrm-http` | bool | Allow WinRM over plaintext HTTP 5985 (insecure) | False |
 | `--force` | bool | Allow scanning CIDR ranges larger than `/16` | False |
+| `--version` | bool | Print the SecAppliance version and exit | False |
 
 > **Password Handling**: Credentials are never accepted on the command line. The password is read from the `SECAPPLIANCE_PASSWORD` environment variable, or prompted interactively without echo when unset.
 > 
@@ -118,18 +126,22 @@ python main.py [OPTIONS]
 SecAppliance/
 ├── config/              # JSON configuration files (signatures.json)
 ├── core/                # Core scanning logic
-│   ├── database.py      # Async SQLite manager (WAL-ready, batched commits)
+│   ├── database.py      # Async SQLite manager (batched writes, single write lock)
 │   ├── network_scanner.py # Network scanning & banner grabbing
 │   ├── remote_collector.py# SSH/WinRM configuration collector
 │   ├── report_generator.py# HTML report generation logic
 │   ├── vuln_lookup.py   # Local CVE signature matching
 │   └── web_scanner.py   # Web-specific vulnerability scanner
 ├── reporting/           # HTML/CSS templates for executive reports
+├── tests/               # Pytest suite (offline; no live network access)
 ├── utils/               # Utility functions (logger, net_utils)
 ├── main.py              # CLI entry point
 ├── requirements.txt     # Strictly pinned project dependencies
+├── requirements-dev.txt # Test-only dependencies (pytest)
+├── pytest.ini           # Pytest configuration
 ├── REVIEW_FIXES.md      # Engineering log: 25-point code review & fixes
-└── SecAppliance.spec    # PyInstaller configuration
+├── LICENSE              # MIT license text
+└── SecAppliance.spec    # PyInstaller configuration (single-file build)
 ```
 
 ## Engineering Log & Changelog
@@ -138,7 +150,16 @@ This project underwent a rigorous 25-point architectural and security review. Al
 
 **To read the detailed decisions, trade-offs, and verification methods for every fix (including DB indexes, concurrency locks, and event-loop blocking), please see [REVIEW_FIXES.md](REVIEW_FIXES.md).**
 
-### Latest Updates (v2.0.0)
+### Latest Updates (v2.2.0)
+
+- **Test Suite & CI**: Added an offline pytest suite (152 tests) covering the database layer, banner/CVE matching, web-scanner header and TLS logic, and report generation. GitHub Actions now runs it on Python 3.11 and 3.13 (previously the CI only ran a compile check).
+- **TLS Detection**: HTTPS is no longer inferred from the port number alone — non-standard web ports are probed with a short TLS handshake and scanned accordingly.
+- **Connection Status Accuracy**: The report now distinguishes `skipped`, `failed` and `permission_denied` collection instead of reporting them all as failures.
+- **SSL Finding Titles**: Certificate findings are now labelled by their human-readable title (e.g. "SSL Certificate Expired") rather than their internal type.
+- **CLI**: Added a `--version` flag.
+- **Maintenance**: Removed unused `DatabaseManager` methods and unused imports; fixed the PyInstaller spec to a valid single-file build; added the missing `LICENSE` file.
+
+### Previous Releases (v2.0.0 – v2.1.0)
 
 - **Security Hardening**: Removed plaintext WinRM by default (requires `--allow-insecure-winrm-http`), eliminated the `--password` CLI flag entirely, and fixed SSL checks reporting `verified=True` on failed handshakes.
 - **Concurrency & Stability**: Implemented a robust `asyncio.Lock` for SQLite writes to prevent silent data loss during concurrent rollbacks. Eliminated Event Loop blocking (SSH/WinRM, psutil, DNS).
@@ -152,11 +173,11 @@ This project underwent a rigorous 25-point architectural and security review. Al
 - **WinRM SSL validation**: When WinRM runs over HTTPS with a self-signed certificate, collection fails until `--accept-invalid-certs` is used.
 - **SSH host key verification**: New hosts not present in `known_hosts` are rejected by default. Use `ssh-keyscan` or `--accept-unknown-hosts` (insecure).
 - **Offline CVE database**: Relies on local `config/signatures.json`; newly published CVEs require manual signature updates.
-- **HTTP/HTTPS detection**: Assumes HTTPS on ports 443 and 8443, and HTTP otherwise. Non-standard SSL ports are not auto-detected.
-- **No automated test suite**: The repository ships no `tests/` directory or CI. The 25 fixes were verified ad hoc; treat `REVIEW_FIXES.md` as the record of what was verified and how.
+- **HTTP/HTTPS detection**: Ports 443 and 8443 are assumed TLS. Every other web port is probed with a short TLS handshake (`tls_probe_timeout`, default 3s), so HTTPS on a non-standard port is detected correctly — at the cost of one extra handshake per non-standard port.
+- **Test coverage is unit-level**: The pytest suite runs fully offline against in-memory fakes. It covers the database layer, CVE matching, web-scanner logic and report generation, but it does not replace a real scan against a lab target. Treat `REVIEW_FIXES.md` as the record of how the 25 review fixes were verified.
 
 ## Legal Disclaimer
 **Authorized use only.** This tool is for security testing of systems you own or have explicit permission to audit. Scanning without prior written permission is illegal. The developers assume no liability for misuse.
 
 ## License
-MIT
+MIT — see [LICENSE](LICENSE).
