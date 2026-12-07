@@ -162,7 +162,14 @@ def _extract_finding(record: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-async def _fetch_records(session: aiohttp.ClientSession, vendor: str, product: str) -> List[Any]:
+def _bump(stats: Optional[Dict[str, int]], key: str) -> None:
+    """Increment one counter in an optional stats dict."""
+    if stats is not None:
+        stats[key] = stats.get(key, 0) + 1
+
+
+async def _fetch_records(session: aiohttp.ClientSession, vendor: str, product: str,
+                         stats: Optional[Dict[str, int]] = None) -> List[Any]:
     """Perform the single API request and return the raw record list."""
     params = {"vendor": vendor, "product": product, "per_page": MAX_RESULTS}
     async with session.get(API_SEARCH_URL, params=params) as response:
@@ -170,6 +177,9 @@ async def _fetch_records(session: aiohttp.ClientSession, vendor: str, product: s
             logger.warning(
                 f"CIRCL lookup for {vendor}/{product} returned HTTP {response.status}"
             )
+            # An HTTP error is an outage, not "no matching CVEs": count it so the
+            # caller can tell the online layer failed and offline is the fallback.
+            _bump(stats, "errors")
             return []
         payload = await response.json(content_type=None)
 
@@ -180,12 +190,14 @@ async def _fetch_records(session: aiohttp.ClientSession, vendor: str, product: s
                    for item in (bucket if isinstance(bucket, list) else [])]
     if not isinstance(payload, list):
         logger.warning(f"Unexpected CIRCL payload for {vendor}/{product}: {type(payload).__name__}")
+        _bump(stats, "errors")
         return []
     return payload
 
 
 async def lookup_online_cves(
-    session: aiohttp.ClientSession, banner: str, max_results: int = MAX_RESULTS
+    session: aiohttp.ClientSession, banner: str, max_results: int = MAX_RESULTS,
+    stats: Optional[Dict[str, int]] = None,
 ) -> List[Dict[str, Any]]:
     """Look a service banner up on CIRCL and return matching CVE findings.
 
@@ -193,6 +205,9 @@ async def lookup_online_cves(
         session: Caller-owned aiohttp session (connection pooling is the caller's).
         banner: Raw banner text; unparseable banners return an empty list.
         max_results: Maximum findings returned, highest CVSS score first.
+        stats: Optional counter dict. ``stats["calls"]`` is incremented for every
+            outbound request and ``stats["errors"]`` for every failed one, which
+            lets the caller tell "no matches" apart from "online layer down".
 
     Returns:
         Dicts with ``cve_id``, ``summary``, ``severity`` and ``cvss_score``.
@@ -207,18 +222,27 @@ async def lookup_online_cves(
     product, version = parsed
     vendor, product_id = VENDOR_HINTS.get(product, (product, product))
 
+    if stats is not None:
+        stats["calls"] = stats.get("calls", 0) + 1
+
+    def _fail() -> None:
+        _bump(stats, "errors")
+
     try:
         records = await asyncio.wait_for(
-            _fetch_records(session, vendor, product_id), timeout=LOOKUP_TIMEOUT
+            _fetch_records(session, vendor, product_id, stats=stats), timeout=LOOKUP_TIMEOUT
         )
     except asyncio.TimeoutError:
         logger.warning(f"CIRCL lookup for {banner_key(product, version)} timed out")
+        _fail()
         return []
     except aiohttp.ClientError as e:
         logger.warning(f"CIRCL lookup for {banner_key(product, version)} failed: {e}")
+        _fail()
         return []
     except (json.JSONDecodeError, ValueError) as e:
         logger.warning(f"CIRCL returned unparseable JSON for {product}: {e}")
+        _fail()
         return []
 
     findings: List[Dict[str, Any]] = []
@@ -249,6 +273,7 @@ async def lookup_with_cache(
     db: Any,
     banner: str,
     max_results: int = MAX_RESULTS,
+    stats: Optional[Dict[str, int]] = None,
 ) -> List[Dict[str, Any]]:
     """Cached wrapper around :func:`lookup_online_cves` used by both scanners.
 
@@ -257,6 +282,8 @@ async def lookup_with_cache(
         db: Object exposing ``get_cached_cves``/``cache_cves`` (DatabaseManager).
         banner: Raw banner or ``Server`` header value.
         max_results: Maximum findings returned.
+        stats: Optional counter dict forwarded to :func:`lookup_online_cves`;
+            cache hits do not count as requests.
 
     Returns:
         Findings, or an empty list for an unparseable banner. Empty results are
@@ -278,7 +305,7 @@ async def lookup_with_cache(
         if isinstance(cached_findings, list):
             return cached_findings[:max_results]
 
-    findings = await lookup_online_cves(session, banner, max_results=max_results)
+    findings = await lookup_online_cves(session, banner, max_results=max_results, stats=stats)
     if findings:
         await db.cache_cves(key, json.dumps(findings))
     return findings
