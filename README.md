@@ -95,9 +95,12 @@ python main.py [OPTIONS]
 | `--accept-invalid-certs` | bool | Skip TLS validation for WinRM/web checks (insecure) | False |
 | `--allow-insecure-winrm-http` | bool | Allow WinRM over plaintext HTTP 5985 (insecure) | False |
 | `--force` | bool | Allow scanning CIDR ranges larger than `/16` | False |
+| `--offline` | bool | Disable online CVE lookups; use the local signature database only | False |
 | `--version` | bool | Print the SecAppliance version and exit | False |
 
 > **Password Handling**: Credentials are never accepted on the command line. The password is read from the `SECAPPLIANCE_PASSWORD` environment variable, or prompted interactively without echo when unset.
+>
+> **CVE Data Sources**: Online lookup against the CIRCL Vulnerability-Lookup API is **on by default**, and the bundled offline signatures are the **always-available fallback** — they are evaluated regardless of network availability. If CIRCL cannot be reached, the scan still completes and the report states that the online layer was unavailable and the offline signatures were used. Pass `--offline` to make no outbound request at all: in that mode nothing about your targets leaves the machine and only the local database is used.
 > 
 > **Data Directory**: The scan database and log file live in the per-user data directory (`~/.local/share/SecAppliance/` on Linux, or `%LOCALAPPDATA%\SecAppliance` on Windows). Generated reports stay relative to the current directory.
 
@@ -149,6 +152,12 @@ SecAppliance/
 This project underwent a rigorous 25-point architectural and security review. All Critical, Major, and Improvement items have been resolved.
 
 **To read the detailed decisions, trade-offs, and verification methods for every fix (including DB indexes, concurrency locks, and event-loop blocking), please see [REVIEW_FIXES.md](REVIEW_FIXES.md).**
+
+### Latest Updates (v2.3.0)
+
+- **Online by Default, Offline as Guaranteed Fallback**: Online CIRCL lookups remain the default CVE source and the bundled offline signatures are always evaluated, so a scan never loses its CVE findings when the network or the public API is unavailable. A new `--offline` flag disables the online layer entirely for air-gapped or privacy-sensitive environments.
+- **Fallback Is Visible**: Each scan records which source produced its data. The report states when online lookup was disabled (`--offline`) or when CIRCL was unreachable and the offline signatures were used as the fallback, instead of silently showing an empty online table.
+- **Outage Detection**: CIRCL request failures (HTTP errors, timeouts, malformed payloads) are now counted separately from "no matching CVEs", which is what makes the fallback state reliable.
 
 ### Latest Updates (v2.2.0)
 
