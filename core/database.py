@@ -51,26 +51,6 @@ class DatabaseManager:
             await self.connection.close()
             logger.info("Database connection closed.")
 
-    @property
-    def write_lock(self) -> asyncio.Lock:
-        """Lock guarding the shared connection's write transaction.
-
-        Callers that must wrap a raw execute/commit block (rather than a
-        DatabaseManager method) take this lock themselves. Do not call
-        commit()/rollback() while holding it: those helpers re-acquire it.
-        """
-        return self._write_lock
-
-    async def commit(self) -> None:
-        """Commit pending work on the shared connection, under the write lock."""
-        async with self._write_lock:
-            await self.connection.commit()
-
-    async def rollback(self) -> None:
-        """Roll back pending work on the shared connection, under the write lock."""
-        async with self._write_lock:
-            await self.connection.rollback()
-
     async def initialize_tables(self) -> None:
         """Create tables if they do not exist."""
         if not self.connection:
@@ -129,16 +109,6 @@ class DatabaseManager:
                         FOREIGN KEY (host_id) REFERENCES hosts (id) ON DELETE CASCADE
                     )
                 """)
-
-                # Add columns if they don't exist (for migrations)
-                try:
-                    await self.connection.execute("ALTER TABLE vulnerabilities ADD COLUMN port INTEGER")
-                except Exception:
-                    pass  # Column likely already exists
-                try:
-                    await self.connection.execute("ALTER TABLE vulnerabilities ADD COLUMN protocol TEXT")
-                except Exception:
-                    pass
 
                 # Create active_connections table for storing current network connections
                 await self.connection.execute("""
@@ -326,116 +296,6 @@ class DatabaseManager:
         except Exception as e:
             logger.error(f"Failed to retrieve scan {scan_id}: {e}")
             raise
-
-    async def get_scans(self, limit: int = 10) -> List[Dict[str, Any]]:
-        """
-        Retrieve a list of scans, ordered by start time descending.
-
-        Args:
-            limit: Maximum number of scans to return.
-
-        Returns:
-            A list of dictionaries representing scans.
-        """
-        if not self.connection:
-            raise RuntimeError("Database not connected. Call connect() first.")
-
-        try:
-            cursor = await self.connection.execute(
-                """
-                SELECT id, target_range, status, start_time, end_time
-                FROM scans
-                ORDER BY start_time DESC
-                LIMIT ?
-                """,
-                (limit,)
-            )
-            rows = await cursor.fetchall()
-            return [
-                {
-                    "id": row[0],
-                    "target_range": row[1],
-                    "status": row[2],
-                    "start_time": row[3],
-                    "end_time": row[4]
-                }
-                for row in rows
-            ]
-        except Exception as e:
-            logger.error(f"Failed to retrieve scans: {e}")
-            raise
-
-    async def add_host(self, scan_id: int, ip_address: str, is_alive: bool, hostname: str = None) -> int:
-        """
-        Add a host to the database.
-
-        Args:
-            scan_id: The ID of the scan.
-            ip_address: The IP address of the host.
-            is_alive: Whether the host is alive.
-            hostname: The hostname of the host (optional).
-
-        Returns:
-            The ID of the newly added host.
-        """
-        if not self.connection:
-            raise RuntimeError("Database not connected. Call connect() first.")
-
-        async with self._write_lock:
-            try:
-                cursor = await self.connection.execute(
-                    """
-                    INSERT INTO hosts (scan_id, ip_address, is_alive, hostname)
-                    VALUES (?, ?, ?, ?)
-                    """,
-                    (scan_id, ip_address, is_alive, hostname)
-                )
-                await self.connection.commit()
-                host_id = cursor.lastrowid
-                logger.debug(f"Added host {ip_address} with ID {host_id}")
-                return host_id
-            except Exception as e:
-                logger.error(f"Failed to add host {ip_address}: {e}")
-                await self.connection.rollback()
-                raise
-
-    async def add_port(self, host_id: int, port_number: int, protocol: str,
-                       service_name: str = None, banner: str = None,
-                       service_info: str = None) -> int:
-        """
-        Add a port to the database.
-
-        Args:
-            host_id: The ID of the host.
-            port_number: The port number.
-            protocol: The protocol (usually tcp).
-            service_name: The service name (e.g., HTTP, SSH).
-            banner: The banner grabbed from the port.
-            service_info: JSON string with additional service information.
-
-        Returns:
-            The ID of the newly added port.
-        """
-        if not self.connection:
-            raise RuntimeError("Database not connected. Call connect() first.")
-
-        async with self._write_lock:
-            try:
-                cursor = await self.connection.execute(
-                    """
-                    INSERT INTO ports (host_id, port_number, protocol, service_name, banner, service_info)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    (host_id, port_number, protocol, service_name, banner, service_info)
-                )
-                await self.connection.commit()
-                port_id = cursor.lastrowid
-                logger.debug(f"Added port {port_number}/{protocol} for host {host_id} with ID {port_id}")
-                return port_id
-            except Exception as e:
-                logger.error(f"Failed to add port {port_number}/{protocol} for host {host_id}: {e}")
-                await self.connection.rollback()
-                raise
 
     async def add_host_with_ports(self, scan_id: int, ip_address: str, is_alive: bool,
                                   hostname: Optional[str],
@@ -863,57 +723,6 @@ class DatabaseManager:
             logger.error(f"Failed to retrieve hosts for scan {scan_id}: {e}")
             raise
 
-    async def get_vulnerabilities(self, scan_id: int) -> List[Dict[str, Any]]:
-        """
-        Retrieve vulnerabilities for a specific scan.
-
-        Args:
-            scan_id: The ID of the scan.
-
-        Returns:
-            A list of dictionaries representing vulnerabilities.
-        """
-        if not self.connection:
-            raise RuntimeError("Database not connected. Call connect() first.")
-
-        try:
-            cursor = await self.connection.execute(
-                """
-                SELECT v.id, v.title, v.severity, v.description, v.remediation,
-                       v.port, v.protocol, h.ip_address
-                FROM vulnerabilities v
-                JOIN hosts h ON v.host_id = h.id
-                WHERE h.scan_id = ?
-                ORDER BY CASE UPPER(v.severity)
-                             WHEN 'CRITICAL' THEN 0
-                             WHEN 'HIGH' THEN 1
-                             WHEN 'MEDIUM' THEN 2
-                             WHEN 'LOW' THEN 3
-                             ELSE 4
-                         END,
-                         h.ip_address,
-                         v.port
-                """,
-                (scan_id,)
-            )
-            rows = await cursor.fetchall()
-            return [
-                {
-                    "id": row[0],
-                    "title": row[1],
-                    "severity": row[2],
-                    "description": row[3] or "",
-                    "remediation": row[4] or "",
-                    "port": row[5],
-                    "protocol": row[6],
-                    "ip_address": row[7]
-                }
-                for row in rows
-            ]
-        except Exception as e:
-            logger.error(f"Failed to retrieve vulnerabilities for scan {scan_id}: {e}")
-            raise
-
     async def get_ports(self, scan_id: int) -> List[Dict[str, Any]]:
         """
         Retrieve ports for a specific scan.
@@ -954,46 +763,4 @@ class DatabaseManager:
             ]
         except Exception as e:
             logger.error(f"Failed to retrieve ports for scan {scan_id}: {e}")
-            raise
-
-    async def get_active_connections(self, scan_id: int) -> List[Dict[str, Any]]:
-        """
-        Retrieve active connections for a specific scan.
-
-        Args:
-            scan_id: The ID of the scan.
-
-        Returns:
-            A list of dictionaries representing active connections.
-        """
-        if not self.connection:
-            raise RuntimeError("Database not connected. Call connect() first.")
-
-        try:
-            cursor = await self.connection.execute(
-                """
-                SELECT id, local_address, remote_address, remote_classification,
-                       pid, process_name, status, timestamp
-                FROM active_connections
-                WHERE scan_id = ?
-                ORDER BY timestamp DESC
-                """,
-                (scan_id,)
-            )
-            rows = await cursor.fetchall()
-            return [
-                {
-                    "id": row[0],
-                    "local_address": row[1],
-                    "remote_address": row[2],
-                    "remote_classification": row[3],
-                    "pid": row[4],
-                    "process_name": row[5],
-                    "status": row[6],
-                    "timestamp": row[7]
-                }
-                for row in rows
-            ]
-        except Exception as e:
-            logger.error(f"Failed to retrieve active connections for scan {scan_id}: {e}")
             raise
