@@ -2,7 +2,7 @@ import os
 import paramiko
 import winrm
 import json
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any
 
 from utils.logger import logger
 from utils.net_utils import map_tcp_state, classify_ip

@@ -331,7 +331,9 @@
                     {% if connection_status == 'permission_denied' %}
                         Insufficient system privileges. Run scanner as Administrator/root to capture live process socket data.
                     {% elif connection_status == 'failed' %}
-                        Authenticated connection mapping skipped: Remote management (WinRM/SSH) unreachable or unauthorized.
+                        Authenticated connection mapping failed: remote management (WinRM/SSH) was unreachable or the credentials were rejected.
+                    {% elif connection_status == 'skipped' %}
+                        Authenticated connection mapping was skipped: this is a remote target and no credentials were supplied. Re-run with --username to collect live sockets.
                     {% elif connection_status == 'no_data' or connection_status == 'success' %}
                         No active connections detected.
                     {% else %}

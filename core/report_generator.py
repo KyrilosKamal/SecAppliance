@@ -2,7 +2,7 @@ import json
 import sys
 from pathlib import Path
 from datetime import datetime, timezone
-from typing import Dict, Any, List
+from typing import Dict, Any
 from jinja2 import Environment, FileSystemLoader
 
 from utils.logger import logger
@@ -170,13 +170,21 @@ class HTMLReportGenerator:
                 for row in rows if row[6] == "success"
             ]
             
-            # Check if any failure/skip occurred
-            collection_status = "success"
-            if any(row[6] != "success" for row in rows):
-                 collection_status = "failed"
-            elif not rows:
-                 collection_status = "no_data"
-            
+            # Distinguish a real collection failure from a deliberate skip (no
+            # credentials for a remote target) and from missing privileges. All
+            # three previously collapsed into "failed".
+            statuses = {row[6] for row in rows}
+            if not rows:
+                collection_status = "no_data"
+            elif "failed" in statuses:
+                collection_status = "failed"
+            elif "permission_denied" in statuses:
+                collection_status = "permission_denied"
+            elif "skipped" in statuses:
+                collection_status = "skipped"
+            else:
+                collection_status = "success"
+
             return connections, collection_status
         except Exception as e:
             logger.error(f"Failed to retrieve active connections for scan {scan_id}: {e}")

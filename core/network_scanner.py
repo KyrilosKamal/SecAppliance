@@ -217,7 +217,7 @@ class NetworkScanner:
                 logger.debug(f"Unexpected error scanning {ip}:{port} - {e}")
                 return None
 
-    async def get_active_connections(self, scan_id: int = None) -> List[Dict[str, Any]]:
+    async def get_active_connections(self, scan_id: int = None) -> Tuple[List[Dict[str, Any]], str]:
         """
         Get active network connections on the local host.
 
@@ -229,11 +229,12 @@ class NetworkScanner:
             scan_id: Unused; kept for interface compatibility.
 
         Returns:
-            List of dictionaries containing connection information.
+            Tuple of (connection dictionaries, collection status). The status is
+            "success", "permission_denied" (insufficient privileges) or "error".
         """
         return await asyncio.to_thread(self._get_active_connections_sync, scan_id)
 
-    def _get_active_connections_sync(self, scan_id: int = None) -> List[Dict[str, Any]]:
+    def _get_active_connections_sync(self, scan_id: int = None) -> Tuple[List[Dict[str, Any]], str]:
         """Blocking body of get_active_connections; must run off the event loop."""
         connections = []
         try:
@@ -267,10 +268,16 @@ class NetworkScanner:
                     "process_name": process_name,
                     "status": map_tcp_state(conn.status)
                 })
+        except psutil.AccessDenied:
+            # Raised where the OS requires elevation to enumerate other processes'
+            # sockets; report it distinctly so the report can say why it is empty.
+            logger.error("Insufficient privileges to enumerate local network connections")
+            return connections, "permission_denied"
         except Exception as e:
             logger.error(f"Error getting active connections: {e}")
+            return connections, "error"
 
-        return connections
+        return connections, "success"
 
     async def collect_and_store_active_connections(self, scan_id: int, target: str, credentials: Optional[Dict[str, str]] = None) -> None:
         """
@@ -303,27 +310,27 @@ class NetworkScanner:
                         # Fallback if empty and local
                         if await is_local(target):
                             logger.info("[Local Fallback] WinRM unavailable/bypassed. Retrieving active sockets directly via psutil.")
-                            connections = await self.get_active_connections(scan_id)
+                            connections, status = await self.get_active_connections(scan_id)
                         else:
                             status = "failed"
                 except Exception as e:
                     # Fallback on remote failure if local
                     if await is_local(target):
                         logger.info(f"[Local Fallback] WinRM error ({e}). Retrieving active sockets directly via psutil.")
-                        connections = await self.get_active_connections(scan_id)
+                        connections, status = await self.get_active_connections(scan_id)
                     else:
                         status = "failed"
             else:
                 # Unauthenticated: Only collect if target is local
                 if await is_local(target):
-                    connections = await self.get_active_connections(scan_id)
+                    connections, status = await self.get_active_connections(scan_id)
                 else:
                     status = "skipped"
 
             # No observed connections: store open ports as derived data in their
             # own table so the report never presents them as observed traffic.
             if not connections:
-                logger.info(f"No active network connections captured. Recording derived port data for open ports.")
+                logger.info("No active network connections captured. Recording derived port data for open ports.")
                 try:
                     open_ports = await self.db.get_ports(scan_id)
                     derived_rows = [
