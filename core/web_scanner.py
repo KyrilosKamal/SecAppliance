@@ -3,14 +3,15 @@ import asyncio
 import ipaddress
 import socket
 import ssl
-import json
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Set, Tuple
 from urllib.parse import urljoin, urlsplit
 
 from utils.logger import logger
 from utils.scope import is_excluded
+from core.coverage import new_coverage, record_failure
 from core.database import DatabaseManager
+from core.signatures import load_signatures_file
 from core.online_cve import lookup_with_cache
 from core.tls_scanner import (
     analyze_certificate,
@@ -22,6 +23,17 @@ from core.tls_scanner import (
     scan_ciphers,
     scan_limitations,
     scan_protocols,
+)
+
+
+#: WEB-04: static/configuration coverage only. Stated in every report's
+#: limitations (and README/website) so absence of findings is never
+#: read as application-security assurance.
+WEB_COVERAGE_NOTE = (
+    "Web coverage is static/configuration only (security headers, TLS "
+    "certificate/protocol/cipher configuration, Server disclosure). "
+    "Not tested: SQL injection, XSS, authentication bypass, SSRF, "
+    "file upload, business logic, and API/DAST active exploitation."
 )
 
 
@@ -145,7 +157,17 @@ class WebScanner:
         """
         self.db = db_manager
         self.timeout = aiohttp.ClientTimeout(total=timeout)
+        # Checks that could not run, stored with the scan and shown in
+        # the report. Initialised before signature loading so INV-05
+        # validation failures land here, not only in the log.
+        self.limitations: Set[str] = set()
+        self.coverage = new_coverage()
+        self.signature_errors: List[str] = []
+        self._failed_header_checks: Dict[Tuple[str, int], str] = {}
         self.signatures = self._load_signatures(signatures_path)
+        for error in self.signature_errors:
+            record_failure(self.coverage, "signature", signatures_path,
+                           error)
         self.accept_invalid_certs = accept_invalid_certs
         self.tls_probe_timeout = tls_probe_timeout
         self.offline = offline
@@ -173,28 +195,22 @@ class WebScanner:
         self.processed_vulns: Set[Tuple[str, int, str]] = set()
         # One local-capability warning per scanner instance, not per host.
         self._tls_local_warned = False
-        # Checks that could not run, stored with the scan and shown in the report.
-        self.limitations: Set[str] = set()
 
     def _load_signatures(self, signatures_path: str) -> Dict[str, Any]:
-        """
-        Load security signatures from a JSON file.
+        """Load and validate signatures (INV-05, shared validator).
 
-        Args:
-            signatures_path: Path to the JSON signature file.
-
-        Returns:
-            Dictionary containing signature definitions.
+        Invalid entries are dropped and recorded as scan limitations:
+        a broken signature file must never read as a clean scan.
         """
-        try:
-            with open(_resolve_path(signatures_path), 'r') as f:
-                return json.load(f)
-        except FileNotFoundError:
-            logger.warning(f"Signature file not found at {signatures_path}. Using empty signatures.")
-            return {"headers": [], "ports": [], "ssl_errors": []}
-        except json.JSONDecodeError as e:
-            logger.error(f"Failed to parse signature file: {e}")
-            return {"headers": [], "ports": [], "ssl_errors": []}
+        cleaned, errors = load_signatures_file(
+            _resolve_path(signatures_path))
+        self.signature_errors = errors
+        for error in errors:
+            self.limitations.add(
+                f"Signature validation failed ({signatures_path}): "
+                f"{error}. The affected checks were not run."
+            )
+        return cleaned
 
     async def __aenter__(self):
         """Async context manager entry."""
@@ -514,8 +530,30 @@ class WebScanner:
                     })
         except asyncio.TimeoutError:
             logger.warning(f"Timeout while checking headers for {url}")
+            self._failed_header_checks[(host, port)] = "header check timed out"
+            self._record_limitations([
+                f"Web assessment failed for {host}:{port}: header check "
+                "timed out. Results for this target are incomplete."
+            ])
+        except ConnectionRefusedError:
+            # No web service there: not-testable/skipped, not a failure
+            # (a closed uncovered web port must not make every scan
+            # partial). Still stated, never silent clean.
+            self._failed_header_checks[(host, port)] = (
+                "skipped: connection refused (no web service)")
+            self._record_limitations([
+                f"Web assessment skipped for {host}:{port}: connection "
+                "refused, so headers/TLS were not assessed there."
+            ])
         except Exception as e:
             logger.debug(f"Error checking headers for {url}: {e}")
+            self._failed_header_checks[(host, port)] = (
+                f"{type(e).__name__}: {e}")
+            self._record_limitations([
+                f"Web assessment failed for {host}:{port}: "
+                f"{type(e).__name__}: {e}. Results for this target are "
+                "incomplete."
+            ])
 
         return findings, server_header
 
@@ -808,17 +846,25 @@ class WebScanner:
         row = await cursor.fetchone()
         if not row:
             logger.warning(f"Host {host} not found in database for scan {scan_id}. Skipping web scan.")
+            self.coverage["web"]["attempted"] += 1
+            self.coverage["web"]["skipped"] += 1
+            self._record_limitations([
+                f"Web assessment skipped for {host}: host was not stored "
+                "for this scan, so it was not assessed."
+            ])
             return
         host_id = row[0]
         seen_cves: Set[str] = set()
 
         for port in ports:
-            # Detect the scheme rather than assuming it from the port number, so
-            # HTTPS on a non-standard port is scanned as TLS instead of plaintext.
-            is_https = await self._is_tls_port(host, port)
-            url = f"{'https' if is_https else 'http'}://{self._url_host(host)}:{port}"
-
+            self.coverage["web"]["attempted"] += 1
             try:
+                # Detect the scheme rather than assuming it from the port
+                # number, so HTTPS on a non-standard port is scanned as
+                # TLS instead of plaintext.
+                is_https = await self._is_tls_port(host, port)
+                url = f"{'https' if is_https else 'http'}://{self._url_host(host)}:{port}"
+
                 # Check headers
                 header_findings, server_header = await self.check_headers(host, port, is_https)
                 # Check SSL/TLS (only for HTTPS ports)
@@ -885,8 +931,26 @@ class WebScanner:
                         except Exception as db_err:
                             logger.error(f"Failed to store online CVEs for {url}: {db_err}")
 
+                header_failure = self._failed_header_checks.pop(
+                    (host, port), None)
+                if header_failure and header_failure.startswith("skipped:"):
+                    self.coverage["web"]["skipped"] += 1
+                elif header_failure:
+                    self.coverage["web"]["failed"] += 1
+                    record_failure(self.coverage, "web",
+                                   f"{host}:{port}", header_failure)
+                else:
+                    self.coverage["web"]["succeeded"] += 1
             except Exception as e:
-                logger.error(f"Error scanning {url}: {e}")
+                self.coverage["web"]["failed"] += 1
+                record_failure(self.coverage, "web", f"{host}:{port}",
+                               f"{type(e).__name__}: {e}")
+                self._record_limitations([
+                    f"Web assessment failed for {host}:{port}: "
+                    f"{type(e).__name__}: {e}. Results for this target "
+                    "are incomplete."
+                ])
+                logger.error(f"Error scanning {host}:{port}: {e}")
 
     async def scan_targets(self, targets: List[str], ports: List[int] = None,
                            scan_id: int = None, scanned_ports: Optional[set] = None) -> None:
@@ -917,6 +981,8 @@ class WebScanner:
         if not self.session:
             raise RuntimeError("WebScanner must be used as an async context manager.")
 
+        # WEB-04 static-coverage note travels with every web scan.
+        self._record_limitations([WEB_COVERAGE_NOTE], log=False)
         covered = set() if scanned_ports is None else set(scanned_ports)
         self._authorized_ports = set(ports)
 
@@ -942,14 +1008,16 @@ class WebScanner:
                 # that scan never covered must still be assessed; ports it
                 # did cover and found closed stay skipped.
                 candidates = [port for port in candidates if port not in covered]
-                if not candidates:
-                    return
             if not candidates:
+                # Meaningful skip: counted, not silently absent (REL-01).
+                self.coverage["web"]["attempted"] += 1
+                self.coverage["web"]["skipped"] += 1
                 logger.debug(
                     f"Host {host_row['ip_address']} has no open or uncovered web ports; skipping"
                 )
                 return
             async with semaphore:
+                attempted_before = self.coverage["web"]["attempted"]
                 try:
                     # Ports inside a host stay sequential, which keeps the dedup
                     # set and the lookup counters simple.
@@ -957,6 +1025,18 @@ class WebScanner:
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:
+                    if self.coverage["web"]["attempted"] == attempted_before:
+                        self.coverage["web"]["attempted"] += 1
+                        self.coverage["web"]["failed"] += 1
+                        record_failure(
+                            self.coverage, "web", host_row["ip_address"],
+                            f"{type(e).__name__}: {e}")
+                        self._record_limitations([
+                            f"Web assessment failed for "
+                            f"{host_row['ip_address']}: "
+                            f"{type(e).__name__}: {e}. Results for this "
+                            "target are incomplete."
+                        ])
                     logger.error(f"Web scan failed for {host_row['ip_address']}: {e}")
 
         await asyncio.gather(*(scan_one(row) for row in hosts))

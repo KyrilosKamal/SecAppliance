@@ -7,7 +7,7 @@
 <meta name="description" content="SecAppliance is an open-source asynchronous network security scanner for authorized vulnerability assessment. Privacy-first: zero external calls by default, online CVE/KEV/EPSS enrichment only with --online. HTML, JSON and SARIF reports.">
 <meta property="og:type" content="website">
 <meta property="og:title" content="SecAppliance v3.0.0 — Privacy-First Network Security Scanner">
-<meta property="og:description" content="Open-source network scanner for authorized vulnerability assessment. Zero external calls by default; HTML/JSON/SARIF reports; 735 tests; Linux, Windows and macOS CI.">
+<meta property="og:description" content="Open-source network scanner for authorized vulnerability assessment. Zero external calls by default; HTML/JSON/SARIF reports; 774 tests; Linux, Windows and macOS CI.">
 <meta property="og:url" content="https://kyriloskamal.github.io/SecAppliance/">
 <meta property="og:image" content="https://kyriloskamal.github.io/SecAppliance/report-screenshot.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -164,7 +164,7 @@ footer{border-top:1px solid var(--border);padding:40px 0 48px;color:var(--muted)
         <li><strong>v3.0.0</strong> stable</li>
         <li>MIT license</li>
         <li>Python 3.11+</li>
-        <li><strong>735</strong> tests</li>
+        <li><strong>774</strong> tests</li>
         <li>Linux · Windows · macOS CI</li>
       </ul>
       <div class="cta">
@@ -266,7 +266,7 @@ footer{border-top:1px solid var(--border);padding:40px 0 48px;color:var(--muted)
 <section>
   <div class="wrap">
     <div class="stats">
-      <div class="stat"><span class="n">735</span><span class="l">offline tests</span></div>
+      <div class="stat"><span class="n">774</span><span class="l">offline tests</span></div>
       <div class="stat"><span class="n">3 OS</span><span class="l">Linux · Windows · macOS CI</span></div>
       <div class="stat"><span class="n">0</span><span class="l">external calls by default</span></div>
       <div class="stat"><span class="n">MIT</span><span class="l">open-source license</span></div>
@@ -401,7 +401,16 @@ secappliance -t 192.168.1.10 \
         <li><strong>Some TLS checks depend on local OpenSSL.</strong> Where a
         check cannot run, the report says <code>not testable</code> — never clean.</li>
         <li><strong>Online matches are leads,</strong> not definitive conclusions;
-        low-confidence matches are labelled as such.</li>
+        low-confidence product-only matches are labelled informational and
+        counted separately from confirmed version matches.</li>
+        <li><strong>Web coverage is static/configuration only</strong> (headers,
+        TLS configuration, Server disclosure). Not tested: SQL injection, XSS,
+        authentication bypass, SSRF, file upload, business logic, and
+        API/DAST active exploitation.</li>
+        <li><strong>Partial scans say so.</strong> Failed host/web checks are
+        counted with targets and reasons, the scan status becomes
+        <code>partial</code>, and a completeness line beside the risk score
+        states what was actually assessed.</li>
       </ul>
     </div>
     <div class="notice" style="margin-top:36px">

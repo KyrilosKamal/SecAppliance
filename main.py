@@ -30,6 +30,7 @@ from utils.scope import (
     parse_excludes,
 )
 from utils.rate_limit import make_limiter
+from core.coverage import merge_coverage, scan_status_for_coverage
 from core.web_scanner import WebScanner
 from core.report_generator import HTMLReportGenerator, findings_at_or_above
 from utils.logger import attach_file_handler, logger
@@ -259,6 +260,22 @@ def resolve_online_enabled(*, online: bool, offline: bool) -> bool:
     return bool(online)
 
 
+async def _record_coverage(db, scan_id, *scanners):
+    """Persist merged REL-01 counters; return the merged record.
+
+    Never raises: coverage is reporting honesty, and a failure to store
+    it must not mask the scan result (the report then says completeness
+    is unknown).
+    """
+    merged = merge_coverage(
+        *(getattr(scanner, "coverage", None) for scanner in scanners))
+    try:
+        await db.record_scan_coverage(scan_id, merged)
+    except Exception as exc:
+        logger.warning(f"Could not record scan coverage: {exc}")
+    return merged
+
+
 async def _store_limitations(db, scan_id, web_scanner, extra_notes=()) -> None:
     """Persist the checks the web scan could not run (never raises)."""
     notes = sorted(set(getattr(web_scanner, "limitations", None) or []) | set(extra_notes))
@@ -313,7 +330,7 @@ def scan(
         False, "--allow-insecure-winrm-http", help="Allow WinRM over plaintext HTTP on port 5985 (NTLM credentials are sent unencrypted). WinRM uses HTTPS on port 5986 by default."
     ),
     online: bool = typer.Option(
-        False, "--online", help="Enable online CVE lookups (CIRCL) and KEV/EPSS enrichment. Banner/version strings leave the machine. Off by default since v3.0.0: a default scan makes zero external calls."
+        False, "--online", help="Enable online CVE lookups (CIRCL) and KEV/EPSS enrichment. Vendor/product identifiers leave the machine (version matched locally). Off by default since v3.0.0: a default scan makes zero external calls."
     ),
     offline: bool = typer.Option(
         False, "--offline", help="Explicit offline mode (the default since v3.0.0): no online CVE lookups, local signature database only. Cannot be combined with --online."
@@ -587,7 +604,7 @@ def scan(
             if offline:
                 console.print("[cyan]Offline mode (default): no external calls; local signatures only. Pass --online for CIRCL/KEV/EPSS enrichment.[/cyan]")
             else:
-                console.print("[yellow]Online mode: banner/version strings will be sent to CIRCL, CISA KEV and FIRST EPSS.[/yellow]")
+                console.print("[yellow]Online mode: vendor/product identifiers will be sent to CIRCL, matched CVE IDs to FIRST EPSS, and the CISA KEV catalog downloaded.[/yellow]")
 
             # Network scan and connection collection
             console.print("[cyan]Starting network scan and connection collection...[/cyan]")
@@ -637,6 +654,8 @@ def scan(
                 finally:
                     # Recorded even when the scan fails part-way, so the report
                     # never implies a skipped check passed.
+                    coverage = await _record_coverage(
+                        db, scan_id, network_scanner, web_scanner)
                     await _store_limitations(
                         db, scan_id, web_scanner,
                         extra_notes=tuple(
@@ -647,9 +666,16 @@ def scan(
                         ) if offline else ()),
                     )
 
-            # Mark the scan complete before generating the report so the recorded
-            # duration reflects the actual scan time.
-            await db.update_scan_status(scan_id, "completed")
+            # REL-01: any failed host/web/collection/signature check
+            # makes the scan "partial", never unconditional "completed".
+            # Marked before report generation so duration is scan time.
+            status = scan_status_for_coverage(coverage)
+            await db.update_scan_status(scan_id, status)
+            if status == "partial":
+                console.print(
+                    "[yellow]Scan partial: some checks failed; see "
+                    "Scan Limitations and coverage in the report.[/yellow]"
+                )
 
             # Generate report(s) in the requested format(s)
             console.print("[cyan]Generating report...[/cyan]")

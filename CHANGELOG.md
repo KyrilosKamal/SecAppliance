@@ -68,6 +68,56 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
     - CVE-03: offline matches on distro-suffixed banner versions are
       medium confidence with a possible-backport note.
 
+  - **Audit Phase C — reliability & honesty** (external audit, verified
+    in code):
+    - REL-01: host scans and web assessments are counted
+      (attempted/succeeded/failed/skipped, with affected targets and
+      reasons in Scan Limitations); any failure makes the scan status
+      `partial` instead of unconditional `completed`, other hosts
+      continue, and counters persist with the scan (schema migration 6,
+      `coverage_json`). Ordinary skips (discovery-dead, closed web
+      port) do not make a scan partial. Backward compatible: old scans
+      report completeness as unknown; `completed` keeps its meaning.
+    - REL-02/INV-03: credentialed collection returns a structured
+      result (success, success-zero, auth/connection/permission/
+      unsupported/parse/timeout/command failure) and the caller
+      branches on it — success-zero is never `failed`. WinRM null
+      connections normalize to `[]` and a failing
+      `Get-NetTCPConnection` is classified, not a silent empty success;
+      SSH checks the `ss` exit status/stderr and falls back to
+      `netstat` when `ss` is missing.
+    - INV-05: both signature files are validated at load by a shared
+      validator (required fields, severity enum, duplicates, CVE
+      ranges); invalid entries are dropped and recorded as scan
+      limitations. An invalid severity is never silently INFO.
+    - RISK-01: port-exposure findings carry `source: exposure` in
+      HTML/JSON/SARIF with a separate subtotal; wording states protocol
+      configuration (SMB dialect, RDP NLA) was not verified.
+      Severities unchanged.
+    - RISK-02: a coverage/completeness line beside the risk gauge
+      (probed/alive, host and web counters, skipped/not-testable,
+      offline/online). Failures shrink coverage, never the score.
+    - WEB-04: static web-coverage note in report limitations, README
+      and website — tested headers/TLS/Server disclosure vs explicitly
+      untested SQL injection, XSS, authentication bypass, SSRF, file
+      upload, business logic and API/DAST.
+    - DOC-01: `SECURITY.md` rewritten to match the implementation
+      (3.0.x supported, `--online` opt-in, exact CIRCL/KEV/EPSS
+      endpoints and data sent, 7-day caches, local storage, credential
+      handling, insecure options).
+    - DOC-02: `docs/TODO.md` stale CI-quality line removed; audit
+      phase state synced.
+    - CVE-04: product-only online matches are labelled informational,
+      excluded from the Online CVEs KPI (separate subtotal; total also
+      reported) and their severity tag states the version was not
+      confirmed. JSON summary gains additive fields;
+      `online_cve_findings_count` now counts confirmed matches only.
+    - Verified with 38 regression tests plus 1 end-to-end integration
+      test (injected host + web failure → `partial` + completeness,
+      malformed signatures, structured success-zero collection,
+      exposure subtotal, coverage note, HTML/JSON/SARIF, `--fail-on`;
+      774 tests total).
+
 ## [3.0.0] - 2026-12-12
 
 Stable production release: packaging, JSON/SARIF output, detection depth,

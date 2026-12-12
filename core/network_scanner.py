@@ -15,6 +15,7 @@ from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskPr
 from utils.logger import logger
 from utils.net_utils import map_tcp_state, classify_ip
 from utils.scope import filter_excluded_addresses, is_excluded
+from core.coverage import new_coverage, record_failure
 from core.database import DatabaseManager
 from core.online_cve import (
     MAX_RESULTS,
@@ -315,6 +316,9 @@ class NetworkScanner:
         }
         # Scope decisions worth stating in the report (SEC-02).
         self.limitations: set = set()
+        # REL-01: attempted/succeeded/failed/skipped host scans plus
+        # affected targets/reasons; drives partial status + completeness.
+        self.coverage = new_coverage()
         # Ports covered by the port scan, and whether credentials must be
         # restricted to hosts that actually expose the auth service.
         self.scanned_ports: set = set()
@@ -661,7 +665,7 @@ class NetworkScanner:
                     # paramiko / pywinrm are blocking; run the collector off the
                     # event loop so the progress bar and parallel hosts are not
                     # frozen for the whole SSH/WinRM round trip.
-                    connections = await asyncio.to_thread(
+                    result = await asyncio.to_thread(
                         collector.collect_connections,
                         target,
                         credentials["username"],
@@ -669,24 +673,53 @@ class NetworkScanner:
                         credentials["auth_type"],
                         key_file=credentials.get("key_file"),
                     )
-                    if not connections:
-                        # Fallback if empty and local
+                    # REL-02: branch on the structured status. A plain
+                    # list (older fakes) is success / success-zero.
+                    connections = list(result or [])
+                    status = getattr(result, "status", None) or (
+                        "success" if connections else "success_empty")
+                    detail = getattr(result, "detail", "") or ""
+                    if status not in ("success", "success_empty"):
+                        self.limitations.add(
+                            f"Credentialed collection for {target} "
+                            f"{status}: {detail or 'no detail'}. "
+                            "Connection data for this host is incomplete."
+                        )
+                        record_failure(self.coverage, "collection", target,
+                                       f"{status}: {detail}")
                         if await is_local(target):
-                            logger.info("[Local Fallback] WinRM unavailable/bypassed. Retrieving active sockets directly via psutil.")
+                            logger.info("[Local Fallback] Remote collection "
+                                        "failed. Retrieving active sockets "
+                                        "directly via psutil.")
                             connections, status = await self.get_active_connections(scan_id)
-                        else:
-                            status = "failed"
+                            if status == "success" and not connections:
+                                status = "success_empty"
+                    elif detail:
+                        # e.g. netstat fallback: say how data was got.
+                        self.limitations.add(
+                            f"Credentialed collection for {target}: {detail}."
+                        )
                 except Exception as e:
                     # Fallback on remote failure if local
+                    self.limitations.add(
+                        f"Credentialed collection for {target} failed: {e}. "
+                        "Connection data for this host is incomplete."
+                    )
+                    record_failure(self.coverage, "collection", target,
+                                   f"failed: {e}")
                     if await is_local(target):
                         logger.info(f"[Local Fallback] WinRM error ({e}). Retrieving active sockets directly via psutil.")
                         connections, status = await self.get_active_connections(scan_id)
+                        if status == "success" and not connections:
+                            status = "success_empty"
                     else:
                         status = "failed"
             else:
                 # Unauthenticated: Only collect if target is local
                 if await is_local(target):
                     connections, status = await self.get_active_connections(scan_id)
+                    if status == "success" and not connections:
+                        status = "success_empty"
                 else:
                     status = "skipped"
 
@@ -892,6 +925,10 @@ class NetworkScanner:
                 try:
                     resolved = await self._resolve_once(hostname)
                 except Exception as exc:
+                    self.coverage["hosts"]["attempted"] += 1
+                    self.coverage["hosts"]["skipped"] += 1
+                    record_failure(self.coverage, "host", hostname,
+                                   f"could not be resolved: {exc}")
                     self.limitations.add(
                         f"Hostname target '{hostname}' could not be resolved "
                         f"({exc}); it was not scanned."
@@ -905,6 +942,10 @@ class NetworkScanner:
                         f"address(es): {', '.join(resolved)}."
                     )
                 if not resolved:
+                    self.coverage["hosts"]["attempted"] += 1
+                    self.coverage["hosts"]["skipped"] += 1
+                    record_failure(self.coverage, "host", hostname,
+                                   "resolved to no addresses")
                     self.limitations.add(
                         f"Hostname target '{hostname}' resolved to no "
                         f"addresses; it was not scanned."
@@ -964,8 +1005,11 @@ class NetworkScanner:
 
     async def _scan_host_and_collect(self, ip: str, scan_id: int, ports: List[int],
                                      credentials: Optional[Dict[str, str]] = None,
-                                     use_discovery: bool = False) -> None:
+                                     use_discovery: bool = False) -> str:
         """Discover, scan and map one host, in that order.
+
+        Returns the REL-01 outcome: "succeeded", "skipped" (discovery
+        found no answer) or "failed" (host could not be stored).
 
         Discovery (when enabled for a range) happens first, so a dead address
         writes nothing, collects nothing and never receives credentials. The
@@ -976,7 +1020,7 @@ class NetworkScanner:
             self.discovery_stats["probed"] += 1
             if not await self.discover_host(ip):
                 logger.debug(f"{ip} did not answer discovery probes; nothing stored")
-                return
+                return "skipped"
             self.discovery_stats["alive"] += 1
             host_id = await self.scan_host(ip, scan_id, ports, alive=True)
         elif ip in self._hostname_by_ip:
@@ -988,6 +1032,15 @@ class NetworkScanner:
         await self.collect_and_store_active_connections(
             scan_id, ip, credentials, host_id=host_id
         )
+        if host_id is None:
+            record_failure(self.coverage, "host", ip,
+                           "host results could not be stored")
+            self.limitations.add(
+                f"Host scan for {ip} failed: results could not be stored. "
+                "Results for this target are incomplete."
+            )
+            return "failed"
+        return "succeeded"
 
     def _iter_work_items(self, targets: List[str], scan_id: int, ports: List[int],
                          credentials: Optional[Dict[str, str]] = None,
@@ -1007,6 +1060,7 @@ class NetworkScanner:
             ports = list(DEFAULT_PORTS)
 
         self._validate_target_sizes(targets)
+        self.coverage = new_coverage()
 
         # Hostnames are resolved once and pinned to approved addresses
         # before anything connects (SEC-02).
@@ -1037,13 +1091,28 @@ class NetworkScanner:
 
         async def run_one(fn, args):
             async with host_semaphore:
+                self.coverage["hosts"]["attempted"] += 1
                 try:
-                    await fn(*args)
+                    outcome = await fn(*args)
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:
-                    # One failing host must not stop the others.
-                    logger.debug(f"Host scan failed: {e}")
+                    # One failing host must not stop the others, but the
+                    # failure is counted and named (REL-01), never silent.
+                    self.coverage["hosts"]["failed"] += 1
+                    record_failure(self.coverage, "host", str(args[0]),
+                                   f"{type(e).__name__}: {e}")
+                    self.limitations.add(
+                        f"Host scan failed for {args[0]}: "
+                        f"{type(e).__name__}: {e}. Results for this "
+                        "target are incomplete."
+                    )
+                    logger.warning(f"Host scan failed for {args[0]}: {e}")
+                else:
+                    if outcome in ("succeeded", "skipped", "failed"):
+                        self.coverage["hosts"][outcome] += 1
+                    else:
+                        self.coverage["hosts"]["succeeded"] += 1
 
         try:
             with Progress(

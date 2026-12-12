@@ -1,5 +1,6 @@
 import os
 import re
+import socket
 import paramiko
 import winrm
 import json
@@ -145,6 +146,119 @@ def winrm_endpoint(target_ip: str, insecure_http: bool = False) -> str:
     return f"{scheme}://{host}:{port}/wsman"
 
 
+#: Structured collection outcomes (REL-02). ``success`` = records,
+#: ``success_empty`` = the command ran and observed zero connections;
+#: the rest are distinct failures. Success-zero is never a failure.
+COLLECTION_STATUSES = (
+    "success", "success_empty", "auth_failure", "connection_failure",
+    "permission_denied", "unsupported", "parse_error", "timeout",
+    "command_failure",
+)
+
+
+class CollectionResult(list):
+    """Connection rows plus a structured outcome.
+
+    A ``list`` subclass so existing callers/tests that treat the result
+    as a plain list (``== []``, iteration, ``len``) keep working, while
+    new callers branch on ``status``/``detail``. ``detail`` is scrubbed
+    of the credential before it is stored here.
+    """
+
+    def __init__(self, status: str, connections=(), detail: str = ""):
+        super().__init__(connections or [])
+        self.status = status
+        self.detail = detail
+
+    @property
+    def connections(self) -> List[Dict[str, Any]]:
+        return list(self)
+
+    @property
+    def ok(self) -> bool:
+        return self.status in ("success", "success_empty")
+
+
+def _result(status: str, connections=(), detail: str = "",
+            secret: Optional[str] = None) -> CollectionResult:
+    rows = list(connections or [])
+    if status == "success" and not rows:
+        status = "success_empty"
+    return CollectionResult(status, rows, _scrub(detail, secret)[:300])
+
+
+def parse_netstat_output(text: str) -> List[Dict[str, Any]]:
+    """Parse Linux ``netstat -tunp`` output (INV-03 fallback for no ss).
+
+    Pure function. TCP rows carry a State column, UDP rows do not;
+    the PID/Program column may be ``-`` without privileges.
+    """
+    connections: List[Dict[str, Any]] = []
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 5 or parts[0].lower() not in ("tcp", "udp",
+                                                       "tcp6", "udp6"):
+            continue
+        local, remote = parts[3], parts[4]
+        if ":" not in local or ":" not in remote:
+            continue
+        rest = parts[5:]
+        state = "UNCONNECTED" if parts[0].lower().startswith("udp") else None
+        pid: Any = None
+        process_name = "Unknown"
+        for token in rest:
+            if "/" in token:
+                pid_text, _, name = token.partition("/")
+                if pid_text.isdigit():
+                    pid = int(pid_text)
+                if name and name != "-":
+                    process_name = name
+            elif state is None:
+                state = map_tcp_state(token)
+        connections.append({
+            "local_address": local,
+            "remote_address": remote,
+            "remote_classification": _classify_peer(remote),
+            "pid": pid,
+            "process_name": process_name,
+            "status": state or "UNKNOWN",
+        })
+    return connections
+
+
+def _classify_error(exc: BaseException) -> str:
+    """Map a transport exception onto a collection status."""
+    name = type(exc).__name__.lower()
+    text = str(exc).lower()
+    code = getattr(exc, "status_code", None)
+    if isinstance(exc, (socket.timeout, TimeoutError)) or "timeout" in name \
+            or "timed out" in text:
+        return "timeout"
+    if code == 401 or "authentication" in name or "invalidcredentials" in name \
+            or "401" in text or "unauthorized" in text:
+        return "auth_failure"
+    if code == 403 or isinstance(exc, PermissionError) \
+            or "permission" in text or "access is denied" in text:
+        return "permission_denied"
+    return "connection_failure"
+
+
+def _classify_command_failure(stderr: str) -> str:
+    """Classify a non-zero remote command exit from its stderr."""
+    text = stderr.lower()
+    if "command not found" in text or "not recognized" in text \
+            or "no such file" in text:
+        return "unsupported"
+    if "401" in text or "unauthorized" in text:
+        return "auth_failure"
+    if "permission" in text or "access is denied" in text \
+            or "operation not permitted" in text:
+        return "permission_denied"
+    if "timed out" in text or "timeout" in text:
+        return "timeout"
+    return "command_failure"
+
+
 class RemoteCollector:
     def __init__(self, accept_unknown_hosts: bool = False, accept_invalid_certs: bool = False,
                  allow_insecure_winrm_http: bool = False):
@@ -164,22 +278,43 @@ class RemoteCollector:
         self.allow_insecure_winrm_http = allow_insecure_winrm_http
 
     def collect_connections(self, target_ip: str, username: str, password: Optional[str] = None,
-                            auth_type: str = 'winrm', key_file: Optional[str] = None) -> List[Dict[str, Any]]:
-        """
-        Collect active network connections from a remote host.
+                            auth_type: str = 'winrm', key_file: Optional[str] = None) -> CollectionResult:
+        """Collect active connections; see COLLECTION_STATUSES.
+
+        The result is a list of connection dicts carrying ``status``
+        and ``detail``: success-with-records, success-zero, and each
+        failure class are distinguishable (REL-02).
         """
         if auth_type == 'ssh':
             return self._collect_ssh(target_ip, username, password, key_file=key_file)
         elif auth_type == 'winrm':
             return self._collect_winrm(target_ip, username, password)
-        else:
-            logger.error(f"Unsupported auth type: {auth_type}")
-            return []
+        logger.error(f"Unsupported auth type: {auth_type}")
+        return _result("unsupported", detail=f"unsupported auth type: {auth_type}")
+
+    @staticmethod
+    def _run_ssh_command(ssh, command: str):
+        """Run one bounded command; return (exit_status, stdout, stderr)."""
+        _stdin, stdout, stderr = ssh.exec_command(command, timeout=15)
+        out = stdout.read().decode("utf-8", errors="ignore") if stdout else ""
+        err = ""
+        if stderr is not None:
+            try:
+                err = stderr.read().decode("utf-8", errors="ignore")
+            except Exception:
+                err = ""
+        status = 0
+        channel = getattr(stdout, "channel", None)
+        if channel is not None and hasattr(channel, "recv_exit_status"):
+            try:
+                status = int(channel.recv_exit_status())
+            except Exception:
+                status = 0
+        return status, out, err
 
     def _collect_ssh(self, target_ip: str, username: str, password: Optional[str] = None,
-                     key_file: Optional[str] = None) -> List[Dict[str, Any]]:
-        """Collect via SSH using paramiko."""
-        connections: List[Dict[str, Any]] = []
+                     key_file: Optional[str] = None) -> CollectionResult:
+        """Collect via SSH using paramiko (ss, netstat fallback)."""
         ssh = paramiko.SSHClient()
         try:
             if self.accept_unknown_hosts:
@@ -201,33 +336,68 @@ class RemoteCollector:
                         key_filename=key_file, look_for_keys=False,
                         allow_agent=False, timeout=10)
 
-            # Bound the command so an unresponsive `ss` cannot hang the worker
-            # thread; parsing is a pure function over the resulting text.
-            _stdin, stdout, _stderr = ssh.exec_command("ss -tunp", timeout=15)
-            output = stdout.read().decode("utf-8", errors="ignore")
-            connections = parse_ss_output(output)
-        except paramiko.SSHException as e:
-            logger.error(f"SSH collection failed on {target_ip}: {_scrub(e, password)}")
+            status, output, stderr = self._run_ssh_command(ssh, "ss -tunp")
+            if status != 0:
+                failure = _classify_command_failure(stderr)
+                if failure != "unsupported" and status != 127:
+                    detail = (f"ss exited {status}: "
+                              f"{stderr.strip() or 'no stderr'}")
+                    logger.error(f"SSH collection failed on {target_ip}: "
+                                 f"{_scrub(detail, password)}")
+                    return _result(failure, detail=detail, secret=password)
+                # INV-03: ss is missing. Fall back to netstat instead of
+                # silently reporting zero connections.
+                n_status, n_output, n_stderr = self._run_ssh_command(
+                    ssh, "netstat -tunp")
+                if n_status != 0:
+                    detail = ("neither ss nor netstat is available on the "
+                              f"host (ss exit {status}, netstat exit "
+                              f"{n_status}: {n_stderr.strip()})")
+                    logger.error(f"SSH collection unsupported on "
+                                 f"{target_ip}: {_scrub(detail, password)}")
+                    return _result("unsupported", detail=detail,
+                                   secret=password)
+                rows = parse_netstat_output(n_output)
+                if n_output.strip() and not rows and "proto" not in \
+                        n_output.lower():
+                    return _result("parse_error",
+                                   detail="netstat output was not parseable",
+                                   secret=password)
+                return _result("success", rows,
+                               detail="ss unavailable; collected via "
+                                      "netstat fallback", secret=password)
+            rows = parse_ss_output(output)
+            if output.strip() and not rows and "netid" not in output.lower():
+                return _result("parse_error",
+                               detail="ss output was not parseable",
+                               secret=password)
+            return _result("success", rows, secret=password)
+        except paramiko.AuthenticationException as e:
+            logger.error(f"SSH authentication failed on {target_ip}: "
+                         f"{_scrub(e, password)}")
+            return _result("auth_failure", detail=f"SSH authentication "
+                           f"failed: {e}", secret=password)
+        except Exception as e:
+            status = _classify_error(e)
+            logger.error(f"SSH collection failed on {target_ip}: "
+                         f"{_scrub(e, password)}")
             if not self.accept_unknown_hosts and "host key" in str(e).lower():
                 logger.error(
                     f"Unknown host key for {target_ip}. Add it to known_hosts "
-                    "(e.g. 'ssh-keyscan {target_ip} >> ~/.ssh/known_hosts') or pass "
+                    f"(e.g. 'ssh-keyscan {target_ip} >> ~/.ssh/known_hosts') or pass "
                     "--accept-unknown-hosts to skip verification."
                 )
-        except Exception as e:
-            logger.error(f"SSH collection failed on {target_ip}: {_scrub(e, password)}")
+            return _result(status, detail=f"SSH collection failed: {e}",
+                           secret=password)
         finally:
             # Close even when connect() failed part-way through negotiation.
             try:
                 ssh.close()
             except Exception:
                 pass
-        return connections
 
-    def _collect_winrm(self, target_ip: str, username: str, password: Optional[str]) -> List[Dict[str, Any]]:
-        """Collect via WinRM."""
-        connections = []
-        # Clean username
+    def _collect_winrm(self, target_ip: str, username: str, password: Optional[str]) -> CollectionResult:
+        """Collect via WinRM (Get-NetTCPConnection)."""
         clean_username = username
         if clean_username.startswith(".\\"):
             clean_username = clean_username[2:]
@@ -255,46 +425,89 @@ class RemoteCollector:
                 operation_timeout_sec=30,
                 read_timeout_sec=35,
             )
+            # @( ) forces arrays: zero connections serialize as [] rather
+            # than $null, and ErrorActionPreference Stop makes a failing
+            # Get-NetTCPConnection exit non-zero instead of emitting
+            # null connections that read as success-zero (INV-03).
             ps_script = """
-            $connections = Get-NetTCPConnection | Select-Object LocalAddress, LocalPort, RemoteAddress, RemotePort, State, OwningProcess;
-            $processes = Get-Process | Select-Object Id, Name;
-            $result = @{
-                connections = $connections;
-                processes = $processes
-            };
-            $result | ConvertTo-Json -Compress
+            $ErrorActionPreference = 'Stop';
+            try {
+                $connections = @(Get-NetTCPConnection | Select-Object LocalAddress, LocalPort, RemoteAddress, RemotePort, State, OwningProcess);
+                $processes = @(Get-Process | Select-Object Id, Name);
+                $result = @{
+                    connections = $connections;
+                    processes = $processes
+                };
+                $result | ConvertTo-Json -Compress -Depth 4
+            } catch {
+                Write-Error $_.Exception.Message;
+                exit 1
+            }
             """
             result = session.run_ps(ps_script)
 
-            if result.status_code == 0:
+            if result.status_code != 0:
+                stderr = result.std_err.decode('utf-8', errors='replace')
+                status = _classify_command_failure(stderr)
+                detail = (f"WinRM command exited {result.status_code}: "
+                          f"{stderr.strip() or 'no stderr'}")
+                logger.error(f"WinRM collection failed on {target_ip}. "
+                             f"{_scrub(detail, password)}")
+                return _result(status, detail=detail, secret=password)
+
+            try:
                 data = json.loads(result.std_out.decode('utf-8'))
+            except (ValueError, UnicodeDecodeError) as e:
+                return _result("parse_error",
+                               detail=f"WinRM output was not valid JSON: {e}",
+                               secret=password)
+            if data is None:
+                # A bare null is PowerShell's empty result, not a failure.
+                return _result("success_empty",
+                               detail="WinRM returned null (zero connections)",
+                               secret=password)
+            if not isinstance(data, dict):
+                return _result("parse_error",
+                               detail="WinRM output was not a JSON object",
+                               secret=password)
 
-                # Normalize PowerShell JSON to list (it might be a dict if single item)
-                raw_conns = data.get('connections', [])
-                if isinstance(raw_conns, dict):
-                    raw_conns = [raw_conns]
+            def _as_list(value):
+                if value is None:
+                    return []
+                if isinstance(value, dict):
+                    return [value]
+                if isinstance(value, list):
+                    return value
+                return None
 
-                raw_procs = data.get('processes', [])
-                if isinstance(raw_procs, dict):
-                    raw_procs = [raw_procs]
-
-                pid_map = {p['Id']: p['Name'] for p in raw_procs}
-
-                for conn in raw_conns:
-                    pid = conn.get('OwningProcess')
-                    remote_ip = conn.get('RemoteAddress')
-
-                    connections.append({
-                        "local_address": f"{conn.get('LocalAddress')}:{conn.get('LocalPort')}",
-                        "remote_address": f"{conn.get('RemoteAddress')}:{conn.get('RemotePort')}",
-                        "remote_classification": classify_ip(remote_ip),
-                        "pid": pid,
-                        "process_name": pid_map.get(pid, "Unknown"),
-                        "status": map_tcp_state(conn.get('State'))
-                    })
-            else:
-                logger.error(f"WinRM collection failed on {target_ip}. Code: {result.status_code}. Error: {_scrub(result.std_err.decode('utf-8', errors='replace'), password)}")
+            raw_conns = _as_list(data.get('connections'))
+            raw_procs = _as_list(data.get('processes'))
+            if raw_conns is None or raw_procs is None:
+                return _result("parse_error",
+                               detail="WinRM connections/processes had an "
+                                      "unexpected shape", secret=password)
+            pid_map = {p['Id']: p['Name'] for p in raw_procs
+                       if isinstance(p, dict) and 'Id' in p}
+            connections = []
+            for conn in raw_conns:
+                if not isinstance(conn, dict):
+                    return _result("parse_error",
+                                   detail="WinRM connection entry was not "
+                                          "an object", secret=password)
+                pid = conn.get('OwningProcess')
+                remote_ip = conn.get('RemoteAddress')
+                connections.append({
+                    "local_address": f"{conn.get('LocalAddress')}:{conn.get('LocalPort')}",
+                    "remote_address": f"{conn.get('RemoteAddress')}:{conn.get('RemotePort')}",
+                    "remote_classification": classify_ip(remote_ip),
+                    "pid": pid,
+                    "process_name": pid_map.get(pid, "Unknown"),
+                    "status": map_tcp_state(conn.get('State'))
+                })
+            return _result("success", connections, secret=password)
         except Exception as e:
+            status = _classify_error(e)
             status_code = getattr(e, 'status_code', 'N/A')
             logger.error(f"WinRM collection failed on {target_ip} (Code: {status_code}): {_scrub(e, password)}")
-        return connections
+            return _result(status, detail=f"WinRM collection failed: {e}",
+                           secret=password)

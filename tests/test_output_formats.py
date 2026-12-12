@@ -354,7 +354,8 @@ def test_generate_reports_all_formats(workdir):
     report = json.loads(Path(paths["json"]).read_text(encoding="utf-8"))
     assert report["summary"]["total_findings"] == data["total_vulnerabilities"]
     assert len(report["findings"]) == data["total_vulnerabilities"]
-    assert report["scan_limitations"] == ["SSLv3 is not tested"]
+    assert report["scan_limitations"][0] == "SSLv3 is not tested"
+    assert any("SQL injection" in n for n in report["scan_limitations"])
     titles = {finding["title"] for finding in report["findings"]}
     assert "SSL Certificate Expired" in titles
     assert "CVE-2016-6210" in titles

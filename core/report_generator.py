@@ -8,7 +8,10 @@ from typing import Dict, Any
 from jinja2 import Environment, FileSystemLoader
 
 from utils.logger import logger
+from core.coverage import completeness_summary, failure_notes
+from core.signatures import load_signatures_file
 from core.vuln_lookup import get_vulns_for_service, signature_db_info
+from core.web_scanner import WEB_COVERAGE_NOTE
 
 def resource_path(relative_path: str = "") -> Path:
     """Get absolute path to resource, works for dev and for PyInstaller"""
@@ -50,7 +53,7 @@ def build_findings(vulnerabilities, cve_findings, port_data, signatures) -> list
         signatures: Loaded signatures.json (uses the "ports" rules).
 
     Returns:
-        Dictionaries with source ("web"|"cve"|"port"), ip, port, title and a
+        Dictionaries with source ("web"|"cve"|"exposure"), ip, port, title and a
         normalized severity. Port-exposure findings are deduplicated per
         (ip, port, title); web and CVE rows are kept as they are.
     """
@@ -85,7 +88,12 @@ def build_findings(vulnerabilities, cve_findings, port_data, signatures) -> list
 
     # Port-exposure findings keep the signature text so the recommendation
     # cards can show description and remediation.
-    port_signatures = {sig["port"]: sig for sig in (signatures or {}).get("ports", [])}
+    port_signatures = {
+        sig["port"]: sig
+        for sig in (signatures or {}).get("ports", [])
+        if isinstance(sig, dict) and isinstance(sig.get("port"), int)
+        and sig.get("title") and sig.get("severity")
+    }
     seen = set()
     for row in port_data or []:
         signature = port_signatures.get(row.get("port"))
@@ -96,12 +104,19 @@ def build_findings(vulnerabilities, cve_findings, port_data, signatures) -> list
             continue
         seen.add(key)
         findings.append({
-            "source": "port",
+            # RISK-01: exposure is its own source, with its own subtotal.
+            # Reachability was observed; protocol configuration (SMB
+            # dialect, RDP NLA, ...) was not verified and is not claimed.
+            "source": "exposure",
             "ip": row.get("ip_address"),
             "port": row.get("port"),
             "title": signature["title"],
             "severity": normalize_severity(signature["severity"]),
-            "description": signature.get("description", ""),
+            "description": (
+                f"{signature.get('description', '')} Exposure only: "
+                "the port was reachable; protocol configuration (for "
+                "example SMB dialect or RDP NLA) was not verified."
+            ).strip(),
             "remediation": signature.get("remediation", ""),
         })
 
@@ -159,6 +174,7 @@ def build_recommendations(findings) -> list:
         key = (title, finding.get("severity"))
         group = groups.setdefault(key, {
             "title": title,
+            "source": finding.get("source"),
             "severity": finding.get("severity"),
             "description": finding.get("description", ""),
             "remediation": finding.get("remediation", ""),
@@ -193,6 +209,7 @@ def build_recommendations(findings) -> list:
         kept = targets[:20]
         recommendations.append({
             "title": group["title"],
+            "source": group.get("source"),
             "severity": group["severity"],
             "description": group["description"],
             "remediation": group["remediation"],
@@ -321,6 +338,15 @@ def build_json_report(template_data: dict, tool_version: str) -> dict:
             "risk_level": template_data.get("risk_level"),
             "report_state": template_data.get("report_state"),
             "online_cve_findings_count": template_data.get("online_cves_count"),
+            "online_product_only_count": template_data.get(
+                "online_product_only_count"),
+            "online_cve_total_count": template_data.get(
+                "online_cves_total_count"),
+            "exposure_findings_count": template_data.get(
+                "exposure_findings_count"),
+            "exposure_breakdown": template_data.get("exposure_breakdown"),
+            "coverage": template_data.get("coverage"),
+            "completeness": template_data.get("completeness_text"),
         },
         "findings": list(template_data.get("findings") or []),
         "gate_findings": list(
@@ -448,6 +474,10 @@ def build_sarif_report(template_data: dict, tool_version: str) -> dict:
                 "target": template_data.get("target_range"),
                 "operator": template_data.get("operator"),
                 "scanLimitations": list(template_data.get("scan_notes") or []),
+                "coverage": template_data.get("coverage"),
+                "completeness": template_data.get("completeness_text"),
+                "exposureFindingsCount": template_data.get(
+                    "exposure_findings_count"),
             },
         }],
     }
@@ -464,6 +494,7 @@ class HTMLReportGenerator:
         self.template_dir = base_path / template_dir
         self.reports_dir = Path(reports_dir)
         self.reports_dir.mkdir(parents=True, exist_ok=True)
+        self.signature_errors = []
         self.signatures = self._load_signatures("config/signatures.json")
 
         # Set up Jinja2 environment
@@ -473,14 +504,15 @@ class HTMLReportGenerator:
         )
 
     def _load_signatures(self, signatures_path: str) -> Dict[str, Any]:
-        """Load signatures."""
-        try:
-            path = resource_path(signatures_path)
-            with open(path, 'r') as f:
-                return json.load(f)
-        except Exception as e:
-            logger.error(f"Failed to load signatures: {e}")
-            return {"headers": [], "ports": [], "ssl_errors": []}
+        """Load signatures through the shared validator (INV-05).
+
+        Errors are kept on ``signature_errors`` and added to the
+        report's scan limitations; invalid rules never run silently.
+        """
+        cleaned, errors = load_signatures_file(
+            resource_path(signatures_path))
+        self.signature_errors = errors
+        return cleaned
 
     async def _get_scan_data(self, scan_id: int) -> dict:
         """
@@ -611,7 +643,11 @@ class HTMLReportGenerator:
                     # Which host the socket came from; NULL for older rows.
                     "host": row[8] if row[8] else "N/A",
                 }
-                for row in rows if row[6] == "success"
+                # Placeholder rows (empty result + a status) are not
+                # observed connections, whatever the status.
+                for row in rows
+                if row[6] in ("success", "success_empty")
+                and not (row[0] == "N/A" and row[5] == "N/A")
             ]
             
             # Distinguish a real collection failure from a deliberate skip (no
@@ -620,16 +656,21 @@ class HTMLReportGenerator:
             statuses = {row[6] for row in rows}
             if not rows:
                 collection_status = "no_data"
-            elif "failed" in statuses:
-                collection_status = "failed"
-            elif "permission_denied" in statuses:
-                collection_status = "permission_denied"
-            elif "no_service" in statuses:
-                collection_status = "no_service"
-            elif "skipped" in statuses:
-                collection_status = "skipped"
             else:
+                # Most specific failure wins; success-zero is its own
+                # status and never collapses into failed (REL-02).
                 collection_status = "success"
+                for candidate in (
+                        "auth_failure", "timeout", "connection_failure",
+                        "parse_error", "unsupported", "command_failure",
+                        "failed", "permission_denied", "no_service",
+                        "skipped"):
+                    if candidate in statuses:
+                        collection_status = candidate
+                        break
+                else:
+                    if not connections and "success_empty" in statuses:
+                        collection_status = "success_empty"
 
             return connections, collection_status
         except Exception as e:
@@ -825,6 +866,52 @@ class HTMLReportGenerator:
                 "insecure": ", ".join(insecure) if insecure else "None",
             }
 
+        # CVE-04: product-only online matches are informational. The
+        # KPI counts confirmed (version-matched) findings only; the
+        # product-only subtotal is reported separately and its severity
+        # tag says the version was not confirmed.
+        annotated_online = []
+        for row in online_cves:
+            item = dict(row)
+            informational = (
+                str(item.get("match_type") or "").lower() == "product")
+            item["informational"] = informational
+            item["severity_label"] = (
+                f"{item.get('severity')} (product-only, informational — "
+                "version not confirmed)"
+                if informational else str(item.get("severity")))
+            annotated_online.append(item)
+        online_cves = annotated_online
+        online_product_only = sum(
+            1 for c in online_cves if c["informational"])
+        online_confirmed = len(online_cves) - online_product_only
+
+        # RISK-01 exposure subtotal; RISK-02 completeness beside score.
+        exposure_findings = [f for f in findings
+                             if f.get("source") == "exposure"]
+        exposure_breakdown = {severity: 0 for severity in _SEVERITIES}
+        for finding in exposure_findings:
+            exposure_breakdown[finding["severity"]] += 1
+        coverage = scan_data.get("coverage")
+        completeness_text = completeness_summary(
+            coverage, probed=total_hosts_probed, alive=total_hosts_alive,
+            cve_mode=scan_data.get("cve_mode") or "offline",
+            status=scan_data.get("status"))
+
+        # Limitations: stored notes + signature validation (INV-05) +
+        # coverage failures (REL-01) + static web coverage (WEB-04).
+        scan_notes = list(scan_data.get("notes") or [])
+        for note in (
+                [signature_db_info()["error"]]
+                if signature_db_info()["error"] else []
+        ) + [
+            f"Signature validation failed (config/signatures.json): "
+            f"{error}. The affected checks were not run."
+            for error in getattr(self, 'signature_errors', [])
+        ] + list(failure_notes(coverage)) + [WEB_COVERAGE_NOTE]:
+            if note not in scan_notes:
+                scan_notes.append(note)
+
         # Prepare template data
         template_data = {
             "scan_id": scan_id,
@@ -847,9 +934,11 @@ class HTMLReportGenerator:
             "open_ports_total": total_open_ports,
             "scan_status": scan_data.get("status"),
             # Checks that could not run; shown so a skipped check never reads as clean.
-            "scan_notes": list(scan_data.get("notes") or []) + (
-                [signature_db_info()["error"]] if signature_db_info()["error"] else []
-            ),
+            "scan_notes": scan_notes,
+            "coverage": coverage,
+            "completeness_text": completeness_text,
+            "exposure_findings_count": len(exposure_findings),
+            "exposure_breakdown": exposure_breakdown,
             "offline_signature_db": signature_db_info(),
             "report_state": report_state(
                 total_vulnerabilities, total_hosts_alive, total_open_ports
@@ -869,9 +958,12 @@ class HTMLReportGenerator:
             "ports": port_data,
             "cve_findings": cve_findings,
             "online_cves": online_cves,
-            # Reported as its own KPI: these are OSINT product/version matches and
-            # must not silently inflate the offline-signature total or risk score.
-            "online_cves_count": len(online_cves),
+            # KPI = confirmed version matches only (CVE-04); product-only
+            # matches are a separate informational subtotal. Neither
+            # inflates the offline total or the risk score.
+            "online_cves_count": online_confirmed,
+            "online_product_only_count": online_product_only,
+            "online_cves_total_count": len(online_cves),
             # Which CVE source produced this report: offline signatures are the
             # default (v3.0.0); online lookups happen only with --online.
             "cve_mode": scan_data.get("cve_mode") or "offline",

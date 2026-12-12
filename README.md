@@ -6,7 +6,7 @@
 
 [![Python Version](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-735%20passing-brightgreen)](#development-and-testing)
+[![Tests](https://img.shields.io/badge/tests-774%20passing-brightgreen)](#development-and-testing)
 
 SecAppliance is an asynchronous network security scanner designed for authorized vulnerability assessments.
 
@@ -63,6 +63,14 @@ Every TLS probe is classified as:
 - `not testable`
 
 Checks that could not run are listed in the report's **Scan Limitations** section. An empty result is never automatically presented as secure.
+
+Host scans and web assessments are counted (attempted / succeeded / failed /
+skipped, with affected targets and reasons). Any failure makes the scan status
+**`partial`** instead of `completed`, and a coverage/completeness line beside
+the risk gauge states what was actually assessed (probed / alive / failed /
+skipped-not-testable, offline or online). Failures never change the risk
+score — they shrink what the score covers, and the report says so. Scans
+recorded before this accounting report completeness as unknown.
 
 ### Vulnerability Detection
 - Bundled offline vulnerability signatures are always evaluated.
@@ -229,7 +237,7 @@ From a source checkout without installing, `python main.py [OPTIONS]` is equival
 | `--accept-invalid-certs` | bool | Skip TLS validation for WinRM/web checks (insecure) | False |
 | `--allow-insecure-winrm-http` | bool | Allow WinRM over plaintext HTTP 5985 (insecure) | False |
 | `--force` | bool | Allow scanning CIDR ranges larger than `/16` | False |
-| `--online` | bool | Enable online CVE (CIRCL) + KEV/EPSS lookups; banner/version strings leave the machine | False |
+| `--online` | bool | Enable online CVE (CIRCL) + KEV/EPSS lookups; vendor/product identifiers leave the machine (version matched locally) | False |
 | `--offline` | bool | Explicit offline mode (the default); local signatures only. Cannot combine with `--online` | False |
 | `--no-discovery` | bool | Store every address in the range, even those that do not respond | False |
 | `--discovery-timeout` | float | Seconds to wait for a host to respond during discovery (must be > 0) | `2.0` |
@@ -384,7 +392,7 @@ SecAppliance uses two vulnerability data sources.
 
 Online lookup is **opt-in since v3.0.0**: it runs only when you pass `--online`. A default scan makes zero external calls and uses the local signature database only.
 
-Product and version strings parsed from service banners are sent to `vulnerability.circl.lu`. Records are matched locally against their CPEs and affected version ranges; each finding is labelled with how it matched (`cpe`/`range`/`exact`, high confidence, or `product`-only, low confidence). Matched CVEs are enriched with CISA Known Exploited Vulnerabilities (KEV) status and FIRST EPSS scores (cached for 7 days; unknown stays "Unknown" when a source cannot be reached), and known-exploited findings sort first.
+The vendor/product identifiers parsed from service banners are sent to `vulnerability.circl.lu` (the version is matched locally and is not sent); CISA KEV is a plain catalog download and FIRST EPSS receives only the matched CVE IDs. See [SECURITY.md](SECURITY.md) for the exact endpoints and data sent. Records are matched locally against their CPEs and affected version ranges; each finding is labelled with how it matched (`cpe`/`range`/`exact`, high confidence, or `product`-only, low confidence). Matched CVEs are enriched with CISA Known Exploited Vulnerabilities (KEV) status and FIRST EPSS scores (cached for 7 days; unknown stays "Unknown" when a source cannot be reached), and known-exploited findings sort first.
 
 If CIRCL cannot be reached:
 
@@ -408,7 +416,7 @@ SecAppliance generates an executive HTML report containing the scan results, fin
 |---|---|
 | Header | Target, operator, risk grade, and scan information |
 | Scope | Exclusions, limits, rate, discovery, offline mode, and insecure options used |
-| KPIs | Hosts Alive, Hosts Probed, open ports, and total findings |
+| KPIs | Hosts Alive, Hosts Probed, open ports, total findings, confirmed online CVEs (+ product-only informational subtotal), port-exposure subtotal, and coverage/completeness beside the risk gauge |
 | Recommendations | Issues grouped with affected targets and remediation guidance |
 | CVE Findings | Online and offline vulnerability matches, with SLA guidance |
 | Web and TLS Findings | Security findings with supporting evidence |
@@ -427,20 +435,28 @@ The report explicitly distinguishes between:
 
 ### Scan Limitations
 
-The report lists checks that could not run, such as cipher groups unavailable in the local OpenSSL build.
+The report lists checks that could not run, such as cipher groups unavailable in the local OpenSSL build, failed host/web assessments with their targets and reasons, and signature-validation failures.
 
-It also includes a permanent note that SSLv3 and TLS 1.3 cipher suites are not tested.
+It also includes permanent notes that SSLv3 and TLS 1.3 cipher suites are not tested, and that **web coverage is static/configuration only** (security headers, TLS certificate/protocol/cipher configuration, Server disclosure). **Not tested:** SQL injection, XSS, authentication bypass, SSRF, file upload, business logic, and API/DAST active exploitation.
+
+Port-exposure findings carry `source: exposure` with their own subtotal beside the risk gauge. Exposure means the port was reachable; protocol configuration (for example SMB dialect or RDP NLA) was not verified and is not claimed. Severities are unchanged by this labelling.
 
 ### Collection Status
 
-Authenticated collection results can include:
+Authenticated collection is structured, so success-with-records,
+success-with-zero-connections and each failure class are distinguishable
+in the report and JSON (`collection_status`):
 
-- `success`
-- `skipped`
-- `failed`
-- `permission_denied`
-- `no_service`
-- `no_data`
+- `success` — records observed
+- `success_empty` — collection ran and observed zero connections (not a failure)
+- `auth_failure`, `connection_failure`, `permission_denied`, `unsupported`,
+  `parse_error`, `timeout`, `command_failure` — classified failures
+- `skipped`, `no_service`, `no_data`, `failed` (legacy/generic)
+
+SSH collection checks the `ss` exit status and stderr and falls back to
+`netstat` when `ss` is missing; WinRM forces array output so zero
+connections is `[]`, and a failing `Get-NetTCPConnection` is classified,
+never a silent empty success.
 
 > **Risk scoring:** Online CVE matches are provided for context and are not included in risk scores or totals.
 
@@ -462,17 +478,24 @@ All formats are built from the same findings list, so totals, severity
 breakdown and risk score always agree. No format contains credentials.
 
 **JSON** carries the scan metadata (id, target, operator, recorded scope,
-start/end, status), a summary (hosts alive/probed, open ports, total
-findings, severity breakdown, risk score/grade), the findings,
+start/end, status — `partial` when any check failed), a summary (hosts
+alive/probed, open ports, total findings, severity breakdown, risk
+score/grade, exposure subtotal, confirmed vs product-only online CVE
+counts, coverage counters and the completeness line), the findings,
 recommendations, offline and online CVE findings, scan limitations,
-collection status, and the hosts/ports inventory.
+collection status, and the hosts/ports inventory. Adding these summary
+fields is backward compatible: existing fields keep their meaning, except
+`online_cve_findings_count`, which now counts confirmed version matches
+only (product-only matches moved to `online_product_only_count`;
+`online_cve_total_count` is their sum).
 
 **SARIF** maps each finding title to a deduplicated rule (stable slug
 `ruleId`, severity in rule/result properties) and each finding to a
 result: CRITICAL/HIGH → `error`, MEDIUM → `warning`, LOW/INFO → `note`.
 Network findings have no source file, so the result location is the
 affected `ip:port` as the artifact URI, with no fabricated file path or
-line number. Scan limitations travel in the run properties.
+line number. Scan limitations, coverage and completeness travel in the
+run properties.
 
 **`--fail-on <severity>`** works with every format: after the reports are
 written, the process exits with code **2** if any finding is at or above
@@ -491,6 +514,9 @@ SecAppliance/
 │   └── signatures.json          # Header, port and SSL/TLS finding rules
 │
 ├── core/
+│   ├── coverage.py              # Attempted/succeeded/failed/skipped
+│   │                            # accounting, partial status, completeness
+│   ├── signatures.py            # Shared signature validation at load
 │   ├── database.py              # Async SQLite manager, batched writes,
 │   │                            # migrations and backups
 │   ├── network_scanner.py       # Discovery, port scanning, banners,
@@ -512,7 +538,7 @@ SecAppliance/
 ├── utils/                       # Logger, network utilities, scope,
 │                                # rate limiting
 │
-├── tests/                       # Offline pytest suite (735 tests)
+├── tests/                       # Offline pytest suite (774 tests)
 │
 ├── docs/
 │   ├── REVIEW_FIXES.md          # Engineering log
@@ -548,7 +574,7 @@ pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest -q
 ```
 
-The test suite contains 735 tests and runs offline without requiring a live network.
+The test suite contains 774 tests and runs offline without requiring a live network.
 
 ### Smoke Tests
 
@@ -612,16 +638,26 @@ A `-p 1-1024` scan against a `/24` involves approximately 260,000 connection att
 - Hostname matching runs for hostname targets. Scanning by IP reports a mismatch only when the certificate carries IP SANs for other addresses; a DNS-only certificate scanned by IP is not flagged.
 - Weak key, SHA-1, and EC-192 rules are unit-tested with stub facts because the `cryptography` backend refuses to build such certificates.
 
-### 3. CVE Data Limitations
+### 3. Web Coverage Limitations
+
+Web checks are **static/configuration only**: security headers (with value
+validation), TLS certificate/protocol/cipher configuration, and Server
+disclosure. The following are **not tested** and their absence from a report
+is not evidence of safety: SQL injection, XSS, authentication bypass, SSRF,
+file upload, business logic, and API/DAST active exploitation. Every report
+states this in Scan Limitations.
+
+### 4. CVE Data Limitations
 
 - The offline CVE database is the 7-entry signature file `config/cve_signatures.json`.
 - Newly published CVEs require manual updates.
-- Online matching evaluates CPEs and version ranges when records provide them; records without machine-readable versions are kept as low-confidence product-level matches and labelled as such. Banner matching cannot see distro backported fixes.
+- Online matching evaluates CPEs and version ranges when records provide them; records without machine-readable versions are kept as low-confidence product-only matches, labelled informational, excluded from the Online CVEs KPI (counted separately), and never gate `--fail-on`. Banner matching cannot see distro backported fixes.
+- Both signature files are validated at load (required fields, severity enum, duplicates, version ranges). Invalid entries are dropped and recorded as scan limitations — an invalid severity is never silently treated as INFO.
 - Online matching can produce missed or spurious matches.
 
 Treat online CVE matches as investigation leads, not definitive conclusions.
 
-### 4. Credentials and Scope Limitations
+### 5. Credentials and Scope Limitations
 
 - Authenticated collection requires reachable services and valid credentials.
 - WinRM over HTTPS with a self-signed certificate fails unless `--accept-invalid-certs` is used.
@@ -648,7 +684,7 @@ The following information is never written to the database, report, or log:
 - Password.
 - Anything read from the password environment variable.
 
-### 5. Platform Limitations
+### 6. Platform Limitations
 
 On Windows, the default `platformdirs` call doubles the data directory:
 
@@ -660,7 +696,7 @@ Existing databases are still found. Use `SECAPPLIANCE_DATA_DIR` to specify an ex
 
 This behavior is tracked in [docs/TODO.md](docs/TODO.md).
 
-### 6. Testing Limitations
+### 7. Testing Limitations
 
 The test suite runs offline against fakes and loopback servers.
 
@@ -672,7 +708,7 @@ It does not replace a real scan of a lab target. Use `docs/smoke_test.py` and yo
 
 Before running SecAppliance, understand the following behaviors:
 
-- **Online CVE lookup is opt-in (`--online`, since v3.0.0).** Only then are product/version strings parsed from banners sent to `vulnerability.circl.lu`, CISA KEV and FIRST EPSS. A default scan sends nothing externally.
+- **Online CVE lookup is opt-in (`--online`, since v3.0.0).** Only then are vendor/product identifiers parsed from banners sent to `vulnerability.circl.lu` (version matched locally), the CISA KEV catalog downloaded, and matched CVE IDs sent to FIRST EPSS. A default scan sends nothing externally. Exact endpoints, data sent, caches and credential handling are documented in [SECURITY.md](SECURITY.md).
 - **Reports contain metadata.** The operator name, scan scope, and discovered hosts are included. Treat generated reports as confidential.
 - **Database migrations create backups.** Existing databases are migrated and backed up the first time a newer version opens them. Backups use the `<name>.bak-v<N>` naming format and are stored next to the database.
 - **Risk scores can change between versions.** Totals and risk scores may differ as new checks add findings.
