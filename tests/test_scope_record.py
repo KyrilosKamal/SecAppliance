@@ -19,6 +19,8 @@ SCOPE_KEYS = {
     "accept_invalid_certs", "accept_unknown_hosts",
     # SEC-02: pinned addresses a hostname target resolved to.
     "resolved_addresses",
+    # NET-01: effective discovery probe set.
+    "discovery_ports",
 }
 
 SCANS_V2 = """
