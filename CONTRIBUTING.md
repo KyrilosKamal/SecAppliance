@@ -12,7 +12,9 @@ pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest -q
 ```
 
-Python 3.11 or newer is required. CI runs the suite on 3.11 and 3.13.
+Python 3.11 or newer is required. CI runs the suite on Linux 3.11/3.13
+and Windows/macOS 3.13, plus a quality job (ruff, mypy, pip-audit,
+coverage gate).
 
 ## Ground rules
 
@@ -34,9 +36,10 @@ Python 3.11 or newer is required. CI runs the suite on 3.11 and 3.13.
 ## Checks before a pull request
 
 ```bash
-python -m pyflakes main.py core utils tests     # pip install pyflakes
+python -m ruff check main.py core utils tests
+python -m mypy                                  # gradual scope in pyproject.toml
 python -m py_compile main.py core/*.py utils/*.py tests/*.py
-python -m pytest -q
+python -m pytest -q --cov                       # coverage floor 84%
 python docs/smoke_test.py                       # real loopback end-to-end check
 ```
 

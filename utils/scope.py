@@ -36,7 +36,7 @@ def parse_excludes(values: Iterable[str]) -> List[ipaddress._BaseNetwork]:
     Raises:
         ValueError: Naming the offending value.
     """
-    networks = []
+    networks: List[ipaddress._BaseNetwork] = []
     for value in values or []:
         try:
             networks.append(ipaddress.ip_network(value, strict=False))
@@ -78,7 +78,7 @@ def count_hosts(target: str, excludes: Iterable[ipaddress._BaseNetwork] = (),
         return 1
 
     ceiling = limit + 1 if limit and limit > 0 else None
-    hosts = network.hosts()
+    hosts = iter(network.hosts())
     if not excludes and ceiling is not None:
         # Nothing to filter: cap the generator itself so a huge range is cheap.
         hosts = itertools.islice(hosts, ceiling)
@@ -116,11 +116,15 @@ def is_internal_target(target: str) -> bool:
     for internal in INTERNAL_NETWORKS:
         if network.version != internal.version:
             continue
-        try:
+        # Same version checked above; narrow for the type checker.
+        if isinstance(network, ipaddress.IPv4Network) and isinstance(
+                internal, ipaddress.IPv4Network):
             if network.subnet_of(internal):
                 return True
-        except TypeError:  # pragma: no cover - version mismatch guard
-            continue
+        elif isinstance(network, ipaddress.IPv6Network) and isinstance(
+                internal, ipaddress.IPv6Network):
+            if network.subnet_of(internal):
+                return True
     return False
 
 def build_scope(*, target: str, exclude, max_hosts: int, rate: float,

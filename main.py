@@ -169,7 +169,7 @@ def parse_ports(port_string: str) -> List[int]:
                 ports_list.extend(range(start, end + 1))
             except ValueError:
                 console.print(f"[red]Error: Invalid port range '{part}'. Use format like '1-1024'.[/red]")
-                raise typer.Exit(code=1)
+                raise typer.Exit(code=1) from None
         else:
             # Single port
             try:
@@ -179,7 +179,7 @@ def parse_ports(port_string: str) -> List[int]:
                 ports_list.append(port)
             except ValueError:
                 console.print(f"[red]Error: Invalid port '{part}'. Please provide an integer between 1 and 65535.[/red]")
-                raise typer.Exit(code=1)
+                raise typer.Exit(code=1) from None
     return ports_list
 
 
@@ -252,6 +252,11 @@ def scan(
     auth_type: AuthType = typer.Option(
         AuthType.winrm, "--auth-type", "-a", help="Authentication protocol to use for deep collection."
     ),
+    ssh_key: Optional[Path] = typer.Option(
+        None, "--ssh-key", "--key-file",
+        help="SSH private key file for credentialed collection (requires -u and -a ssh). "
+             "SECAPPLIANCE_PASSWORD, if set, is used as the key passphrase; no password prompt."
+    ),
     verbose: bool = typer.Option(
         False, "--verbose", "-v", help="Enable detailed debug logging"
     ),
@@ -321,7 +326,7 @@ def scan(
         fail_on_severity = parse_fail_on(fail_on)
     except ValueError as exc:
         console.print(f"[red]Error: {exc}[/red]")
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
 
     # Parse web ports. parse_ports prints a specific message and raises
     # typer.Exit itself, so this must not be wrapped: catching it here printed a
@@ -337,7 +342,7 @@ def scan(
         raise
     except Exception as e:
         console.print(f"[red]Error parsing ports: {e}[/red]")
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
 
     if not ports_list:
         console.print("[red]Error: No ports specified for scanning.[/red]")
@@ -365,7 +370,7 @@ def scan(
         exclude_networks = parse_excludes(exclude)
     except ValueError as exc:
         console.print(f"[red]Error: {exc}[/red]")
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
 
     if not i_have_authorization and not is_internal_target(target):
         console.print(
@@ -384,6 +389,20 @@ def scan(
         )
         raise typer.Exit(code=1)
 
+    # SSH key auth, validated with the other arguments before any
+    # filesystem access or prompt. The key path is not a secret; its
+    # contents are never read here, logged, or stored.
+    if ssh_key is not None:
+        if not username:
+            console.print("[red]Error: --ssh-key requires --username.[/red]")
+            raise typer.Exit(code=1)
+        if auth_type is not AuthType.ssh:
+            console.print("[red]Error: --ssh-key is only valid with --auth-type ssh.[/red]")
+            raise typer.Exit(code=1)
+        if not ssh_key.is_file() or not os.access(ssh_key, os.R_OK):
+            console.print(f"[red]Error: --ssh-key file is not a readable file: {ssh_key}[/red]")
+            raise typer.Exit(code=1)
+
     if not is_multi_host(target) and is_excluded(target, exclude_networks):
         console.print("[red]Error: target is excluded.[/red]")
         raise typer.Exit(code=1)
@@ -401,7 +420,15 @@ def scan(
     # the secret into the process list and shell history. Read the environment
     # variable first, otherwise prompt without echo.
     credentials = None
-    if username:
+    if username and ssh_key is not None:
+        # Key auth: no prompt. The env var, when set, is the key passphrase.
+        credentials = {
+            "username": username,
+            "password": os.environ.get("SECAPPLIANCE_PASSWORD") or None,
+            "auth_type": auth_type.value,
+            "key_file": str(ssh_key),
+        }
+    elif username:
         resolved_password = os.environ.get("SECAPPLIANCE_PASSWORD")
         if not resolved_password:
             try:
@@ -409,14 +436,15 @@ def scan(
             # click.Abort (older typer) or typer.Abort (current) means EOF/Ctrl-C.
             except (EOFError, KeyboardInterrupt, click.Abort, typer.Abort):
                 console.print("[red]Error: No password provided. Set SECAPPLIANCE_PASSWORD or enter one at the prompt.[/red]")
-                raise typer.Exit(code=1)
+                raise typer.Exit(code=1) from None
         if not resolved_password:
             console.print("[red]Error: No password provided. Set SECAPPLIANCE_PASSWORD or enter one at the prompt.[/red]")
             raise typer.Exit(code=1)
         credentials = {
             "username": username,
             "password": resolved_password,
-            "auth_type": auth_type.value
+            "auth_type": auth_type.value,
+            "key_file": None,
         }
 
     # Only now that every argument has been validated do we touch the
@@ -430,7 +458,7 @@ def scan(
             f"[red]Error: SECAPPLIANCE_DATA_DIR is not usable: "
             f"{exc.path} ({exc.reason}).[/red]"
         )
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
 
     operator_name = _resolve_operator(operator)
     scope_dict = build_scope(

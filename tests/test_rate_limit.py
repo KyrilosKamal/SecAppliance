@@ -70,7 +70,7 @@ def test_concurrent_acquirers_respect_the_window():
 
     assert len(wakes) == 40  # 50 acquires, 10 immediate
     burst = limiter.burst
-    for index, start in enumerate(wakes):
+    for _index, start in enumerate(wakes):
         in_window = [w for w in wakes if start <= w < start + 1.0]
         assert len(in_window) <= limiter.rate + burst
 

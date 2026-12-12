@@ -165,7 +165,7 @@ class _FakeSSHClient:
     def load_host_keys(self, path):
         pass
 
-    def connect(self, target, username=None, password=None, timeout=None):
+    def connect(self, target, username=None, password=None, timeout=None, **kwargs):
         self.connect_args = (target, username, timeout)
         if _FakeSSHClient.connect_error is not None:
             raise _FakeSSHClient.connect_error
