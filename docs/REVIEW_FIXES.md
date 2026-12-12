@@ -1268,3 +1268,18 @@ static web-coverage note; `docs/report-screenshot.png` still shows
 the previous report layout (regenerate from the new sample when
 convenient). Full suite + ruff + mypy + integration A+B+C+D +
 clean-venv loopback smoke re-run on this branch.
+
+## v3.1.1 patch (branch `fix/closed-web-port-skip`)
+
+Post-release verification installed v3.1.0 from its tag into a clean
+venv and ran a loopback scan: exit 0, all formats written, but status
+`partial` with web failures on closed 8080/8443. Root cause: aiohttp
+wraps a refused connection in `ClientConnectorError` (OS error in
+`.os_error`), so the Phase C `except ConnectionRefusedError` skip
+handler was dead code against the real client — unit tests had only
+exercised the bare exception. Fix: `_is_connection_refused()` checks
+the bare exception, a wrapped `ConnectionRefusedError`, or
+`errno.ECONNREFUSED`; refused = skipped with a limitation note, other
+connector errors stay failures. Regression tests construct the real
+`ClientConnectorError` shape (refused -> skipped, timeout -> failed),
+failing before the fix. Version 3.1.1, counts 789.
