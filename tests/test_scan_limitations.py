@@ -86,7 +86,7 @@ def _columns(path, table="scans"):
 
 
 # 1. migration ---------------------------------------------------------------
-def test_v3_database_migrates_to_4_with_backup(workdir):
+def test_v3_database_migrates_to_current_with_backup(workdir):
     path = workdir / "v3.db"
     _v3_db(path)
 
@@ -100,7 +100,7 @@ def test_v3_database_migrates_to_4_with_backup(workdir):
             await db.close()
 
     version, scan = run(scenario())
-    assert version == SCHEMA_VERSION == 4
+    assert version == SCHEMA_VERSION == 5  # migration 5: KEV/EPSS columns
     assert scan["operator"] == "alice"            # row intact
     assert scan["notes"] == []                    # NULL -> empty list
     assert "notes_json" in _columns(path)

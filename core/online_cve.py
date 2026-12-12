@@ -2,12 +2,14 @@
 
 The public API indexes advisories by (vendor, product) and exposes no
 product-version filter: a `version` query parameter is accepted and silently
-ignored. The banner version is therefore matched against each record's
-``containers.cna.affected[].versions[]`` locally, and records with no machine
-readable affected versions are kept (product-level match). Ranges are honoured,
-so a product whose only indexed records stop at an older range yields nothing:
-``nginx/1.18.0`` matches no record because the nginx advisories in the index
-state versions such as ``through 1.6.2``.
+ignored. The banner version is therefore matched locally against each
+record's ``containers.cna.affected[]`` CPEs and version ranges
+(``core.versioning``), and every finding is labelled with how it matched:
+``cpe``/``range``/``exact`` (high confidence) or ``product`` (the record
+carries no machine-readable versions; low confidence). Ranges are honoured,
+so ``nginx/1.18.0`` matches no record whose advisories state versions such
+as ``through 1.6.2``. Matched findings are enriched with CISA KEV and
+FIRST EPSS data (``core.enrichment``); unknowns stay unknown.
 
 Offline signature matching (``core.vuln_lookup``) stays authoritative; this
 module only adds context and is expected to fail soft.
@@ -16,10 +18,13 @@ module only adds context and is expected to fail soft.
 import asyncio
 import json
 import re
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import aiohttp
 
+from core.enrichment import enrich_findings
+from core.versioning import compare_versions, version_in_range
 from utils.logger import logger
 
 #: Verified working search route. Returns a flat JSON list of CVE 5.1 records.
@@ -28,10 +33,17 @@ API_SEARCH_URL = "https://vulnerability.circl.lu/api/vulnerability/"
 #: CIRCL's vendor id differs from the banner product name for some products.
 #: Only entries confirmed against the live API are listed; everything else falls
 #: back to (product, product), which the same route accepts.
+#: Standard CPE dictionary vendor/product names for banner products.
 VENDOR_HINTS: Dict[str, Tuple[str, str]] = {
     "openssh": ("openbsd", "openssh"),
     "apache": ("apache", "http_server"),  # CPE name, not the "httpd" package name
     "nginx": ("nginx", "nginx"),
+    "microsoft-iis": ("microsoft", "internet_information_services"),
+    "vsftpd": ("vsftpd", "vsftpd"),
+    "exim": ("exim", "exim"),
+    "postfix": ("postfix", "postfix"),
+    "samba": ("samba", "samba"),
+    "mysql": ("oracle", "mysql"),
 }
 
 #: Seconds before a lookup is abandoned; the scan must not stall on the network.
@@ -43,6 +55,11 @@ MAX_RESULTS = 25
 
 _SSH_RE = re.compile(r"OpenSSH[_-](\d+(?:\.\d+)*)", re.IGNORECASE)
 _SLASH_RE = re.compile(r"\b([A-Za-z][A-Za-z0-9._+-]*)/(\d+(?:\.\d+)*)")
+#: Products whose banners use "Name version" instead of "Name/version".
+_SPACE_RE = re.compile(
+    r"\b(vsftpd|exim|postfix|samba|mysql|realvnc)[\s_-]+v?(\d+(?:\.\d+)*)",
+    re.IGNORECASE,
+)
 
 
 def parse_banner(banner: str) -> Optional[Tuple[str, str]]:
@@ -78,6 +95,10 @@ def parse_banner(banner: str) -> Optional[Tuple[str, str]]:
             return ("openssh", version)
         return (product, version)
 
+    match = _SPACE_RE.search(banner)
+    if match:
+        return (match.group(1).lower(), match.group(2))
+
     return None
 
 
@@ -86,32 +107,88 @@ def banner_key(product: str, version: str) -> str:
     return f"{product}/{version}"
 
 
-def _affected_versions(record: Dict[str, Any]) -> List[str]:
-    """Collect the affected version strings a CVE record declares."""
+def _affected_entries(record: Dict[str, Any]) -> List[Dict[str, Any]]:
     cna = (record.get("containers") or {}).get("cna") or {}
-    versions: List[str] = []
-    for affected in cna.get("affected") or []:
+    return [a for a in cna.get("affected") or [] if isinstance(a, dict)]
+
+
+def _range_from_version_entry(entry: Dict[str, Any]) -> Optional[Dict[str, str]]:
+    """Translate one CVE 5.1 versions[] entry into a range dict, if it is one."""
+    if str(entry.get("status", "affected")).lower() != "affected":
+        return None
+    less_than = entry.get("lessThan")
+    less_or_equal = entry.get("lessThanOrEqual")
+    if less_than or less_or_equal:
+        rng: Dict[str, str] = {}
+        base = str(entry.get("version") or "")
+        if base and base not in ("0", "*"):
+            rng["introduced"] = base
+        if less_than:
+            rng["fixed"] = str(less_than)
+        if less_or_equal:
+            rng["last_affected"] = str(less_or_equal)
+        return rng
+    text = str(entry.get("version") or "").strip()
+    match = re.match(r"(?i)through\s+(\S+)$", text)
+    if match:
+        return {"last_affected": match.group(1)}
+    match = re.match(r"<=?\s*(\S+)$", text)
+    if match:
+        key = "last_affected" if text.startswith("<=") else "fixed"
+        return {key: match.group(1)}
+    match = re.match(r"(?i)(\S+)\s+(?:through|to|-)\s+(\S+)$", text)
+    if match:
+        return {"introduced": match.group(1), "last_affected": match.group(2)}
+    return None
+
+
+def _match_record(record: Dict[str, Any], product: str,
+                  version: str) -> Optional[Dict[str, str]]:
+    """Decide how a record matches the scanned product/version.
+
+    Returns {"match_type", "confidence"} or None for no match. CPE and
+    range/exact version evidence is high confidence; a record with no
+    machine-readable version data at all is kept as a low-confidence
+    product-level match, labelled as such rather than implied exact.
+    """
+    saw_version_data = False
+    for affected in _affected_entries(record):
+        for cpe in affected.get("cpes") or []:
+            parts = str(cpe).split(":")
+            # cpe:2.3:a:vendor:product:version:...
+            if len(parts) < 6:
+                continue
+            saw_version_data = True
+            cpe_version = parts[5]
+            if cpe_version in ("*", "-"):
+                continue
+            if compare_versions(version, cpe_version) == 0:
+                return {"match_type": "cpe", "confidence": "high"}
         for entry in affected.get("versions") or []:
-            value = entry.get("version")
-            if value:
-                versions.append(str(value))
-    return versions
+            if not isinstance(entry, dict):
+                continue
+            if str(entry.get("status", "affected")).lower() != "affected":
+                saw_version_data = True
+                continue
+            rng = _range_from_version_entry(entry)
+            if rng:
+                saw_version_data = True
+                if version_in_range(version, rng):
+                    return {"match_type": "range", "confidence": "high"}
+                continue
+            text = str(entry.get("version") or "").strip()
+            if text and text != "*":
+                saw_version_data = True
+                if compare_versions(version, text) == 0:
+                    return {"match_type": "exact", "confidence": "high"}
+    if not saw_version_data:
+        return {"match_type": "product", "confidence": "low"}
+    return None
 
 
 def _version_matches(record: Dict[str, Any], version: str) -> bool:
-    """True when the scanned version appears in the record's affected versions.
-
-    Compares on the first two components (``8.9.4`` -> ``8.9``) because advisories
-    state either exact versions or ranges like ``through 1.6.2``. Records without
-    machine readable versions are kept: they describe the product, not a range.
-    """
-    versions = _affected_versions(record)
-    if not versions:
-        return True
-
-    short = ".".join(version.split(".")[:2])
-    pattern = re.compile(r"(?<![\d.])" + re.escape(short) + r"(?![\d])")
-    return any(pattern.search(candidate) for candidate in versions)
+    """Backwards-compatible boolean wrapper around :func:`_match_record`."""
+    return _match_record(record, "", version) is not None
 
 
 def _extract_cvss(containers: Dict[str, Any]) -> Tuple[str, float]:
@@ -159,6 +236,12 @@ def _extract_finding(record: Dict[str, Any]) -> Dict[str, Any]:
         "summary": summary,
         "severity": severity,
         "cvss_score": score,
+        "match_type": "product",
+        "confidence": "low",
+        "kev": None,
+        "kev_date_added": None,
+        "epss_score": None,
+        "epss_percentile": None,
     }
 
 
@@ -252,15 +335,21 @@ async def lookup_online_cves(
             record = record[1]  # [vuln_id, record] pair form
         if not isinstance(record, dict):
             continue
-        if not _version_matches(record, version):
+        match = _match_record(record, product, version)
+        if match is None:
             continue
         finding = _extract_finding(record)
+        finding.update(match)
         if finding["cve_id"] in seen:
             continue
         seen.add(finding["cve_id"])
         findings.append(finding)
 
-    findings.sort(key=lambda f: f["cvss_score"], reverse=True)
+    findings.sort(
+        key=lambda f: (bool(f.get("kev")), f.get("epss_score") or 0.0,
+                       f["cvss_score"]),
+        reverse=True,
+    )
     logger.debug(
         f"CIRCL lookup {banner_key(product, version)}: "
         f"{len(findings)} finding(s) from {len(records)} record(s)"
@@ -307,5 +396,15 @@ async def lookup_with_cache(
 
     findings = await lookup_online_cves(session, banner, max_results=max_results, stats=stats)
     if findings:
+        cache_dir = None
+        db_path = getattr(db, "db_path", None)
+        if db_path:
+            cache_dir = Path(db_path).parent
+        findings = await enrich_findings(session, findings, cache_dir=cache_dir)
+        findings.sort(
+            key=lambda f: (bool(f.get("kev")), f.get("epss_score") or 0.0,
+                           f.get("cvss_score") or 0.0),
+            reverse=True,
+        )
         await db.cache_cves(key, json.dumps(findings))
     return findings

@@ -201,6 +201,9 @@
         <!-- CVE Findings -->
         <section class="cve-details">
             <h2 class="section-title">Discovered Vulnerabilities & CVE Mapping</h2>
+            {% if offline_signature_db %}
+            <p class="no-traffic-text">Offline signature database version {{ offline_signature_db.db_version or 'unknown' }} ({{ offline_signature_db.db_date or 'undated' }}, {{ offline_signature_db.count }} signatures). Matches are version-range based; banner matching cannot see distro backported fixes.{% if offline_signature_db.error %} <strong>{{ offline_signature_db.error }}</strong>{% endif %}</p>
+            {% endif %}
             {% if cve_findings %}
             <div class="traffic-container">
                 <table class="traffic-table">
@@ -255,6 +258,9 @@
                             <th>CVE ID</th>
                             <th>Severity</th>
                             <th>CVSS Score</th>
+                            <th>KEV</th>
+                            <th>EPSS</th>
+                            <th>Match</th>
                             <th>Summary</th>
                         </tr>
                     </thead>
@@ -265,6 +271,9 @@
                             <td>{{ cve.cve_id }}</td>
                             <td><span class="severity-tag {{ cve.severity|lower }}">{{ cve.severity }}</span></td>
                             <td>{{ '%.1f'|format(cve.cvss_score or 0) }}</td>
+                            <td>{% if cve.kev %}Known exploited{% if cve.kev_date_added %} ({{ cve.kev_date_added }}){% endif %}{% elif cve.kev is sameas false %}No{% else %}Unknown{% endif %}</td>
+                            <td>{% if cve.epss_score is not none %}{{ '%.3f'|format(cve.epss_score) }}{% else %}Unknown{% endif %}</td>
+                            <td>{{ cve.match_type or 'unknown' }}{% if cve.confidence %} ({{ cve.confidence }} confidence){% endif %}</td>
                             <td>{{ cve.summary or 'No description available.' }}</td>
                         </tr>
                         {% endfor %}

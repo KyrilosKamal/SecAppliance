@@ -76,5 +76,5 @@ include = ["core*", "utils*", "config*", "reporting*"]
 namespaces = false
 
 [tool.setuptools.package-data]
-config = ["signatures.json"]
+config = ["signatures.json", "cve_signatures.json"]
 "reporting.templates" = ["*.html", "*.css"]

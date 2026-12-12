@@ -8,6 +8,20 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
 ## [Unreleased]
 
 ### Added
+- **Detection depth (Phase 3).** Real version parsing/comparison and
+  affected-range matching (`core/versioning.py`) replace text-prefix
+  comparison everywhere. The 7 offline CVE signatures moved from code
+  into the versioned data file `config/cve_signatures.json`
+  (db version/date shown in reports; a missing/corrupt file becomes a
+  scan limitation, not a silent "no CVEs"), matched by range so fixed
+  versions no longer flag. Online CIRCL records are matched against
+  their CPEs and version ranges, each finding labelled
+  `cpe`/`range`/`exact` (high confidence) or `product`-only (low).
+  Banner parsing and the CPE vendor/product map now cover IIS, vsftpd,
+  Exim, Postfix, Samba and MySQL alongside OpenSSH/Apache/nginx.
+  Matched online CVEs are enriched with CISA KEV status and FIRST EPSS
+  scores (7-day cache, fail-open to "Unknown", known-exploited first;
+  database migration 5). `--offline` still makes zero network calls.
 - **JSON and SARIF report formats** (`--format html|json|sarif|all`,
   default `html`, unchanged): all formats are built from the same findings
   list as the HTML report, so totals, breakdown and risk score always
@@ -43,10 +57,9 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
   having findings (visible in the sample report). Findings now carry
   description/remediation for web and CVE sources too, and
   recommendations group all of them.
-- README accuracy: the offline CVE signatures are the 7 entries in
-  `core/vuln_lookup.py`; `config/signatures.json` holds header/port/SSL
-  finding rules, not CVEs. The CVE Data Sources section, the limitations
-  list and the architecture tree now say so.
+- README accuracy: `config/signatures.json` holds header/port/SSL
+  finding rules, not CVEs (offline CVE signatures are the separate
+  `config/cve_signatures.json`).
 
 ## [2.6.0] - 2026-12-12
 

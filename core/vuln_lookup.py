@@ -1,70 +1,80 @@
-# Lightweight CVE Database
-# Maps Service/Banner regexes to CVE info
-CVE_DB = [
-    # SSH
-    {
-        "pattern": "OpenSSH 7.2p2",
-        "cve": "CVE-2016-6210",
-        "severity": "MEDIUM",
-        "title": "OpenSSH User Enumeration",
-        "description": "OpenSSH 7.2p2 is susceptible to user enumeration vulnerabilities.",
-        "remediation": "Update to OpenSSH 7.3 or later."
-    },
-    # Apache
-    {
-        "pattern": "Apache 2.4.49",
-        "cve": "CVE-2021-41773",
-        "severity": "CRITICAL",
-        "title": "Apache Path Traversal",
-        "description": "Apache 2.4.49 is vulnerable to path traversal and remote code execution.",
-        "remediation": "Update to Apache 2.4.51 or later."
-    },
-    # FTP
-    {
-        "pattern": "vsftpd 2.3.4",
-        "cve": "CVE-2011-2523",
-        "severity": "CRITICAL",
-        "title": "vsftpd Backdoor",
-        "description": "vsftpd 2.3.4 contains a backdoor.",
-        "remediation": "Update to a later version and check for unauthorized access."
-    },
-    # SMTP
-    {
-        "pattern": "Postfix 2.9",
-        "cve": "CVE-2013-0241",
-        "severity": "MEDIUM",
-        "title": "Postfix Memory Leak",
-        "description": "Postfix 2.9 has memory leak vulnerabilities.",
-        "remediation": "Update to a later version."
-    },
-    # MySQL
-    {
-        "pattern": "MySQL 5.5",
-        "cve": "CVE-2016-6662",
-        "severity": "HIGH",
-        "title": "MySQL Privilege Escalation",
-        "description": "MySQL 5.5 is vulnerable to privilege escalation.",
-        "remediation": "Update MySQL."
-    },
-    # SMB (Samba)
-    {
-        "pattern": "Samba 4.6.4",
-        "cve": "CVE-2017-7494",
-        "severity": "CRITICAL",
-        "title": "SambaCry (Remote Code Execution)",
-        "description": "Samba 4.6.4 is vulnerable to remote code execution.",
-        "remediation": "Update to Samba 4.6.5 or later."
-    },
-    # VNC
-    {
-        "pattern": "RealVNC 5.3",
-        "cve": "CVE-2018-7226",
-        "severity": "HIGH",
-        "title": "VNC Information Disclosure",
-        "description": "RealVNC 5.3 is vulnerable to information disclosure.",
-        "remediation": "Update RealVNC."
+"""Offline CVE signature matching against a versioned JSON database.
+
+Signatures live in ``config/cve_signatures.json`` (schema_version +
+db_version/db_date, shown in reports so an offline match can be dated).
+Each entry names a product, its banner aliases and an affected version
+range; matching extracts the banner version and evaluates the range with
+:mod:`core.versioning`, so a fixed version no longer matches just
+because its text shares a prefix with a vulnerable one.
+
+A missing or corrupt database degrades to zero signatures plus an
+``error`` in :func:`signature_db_info` — the report surfaces that as a
+scan limitation instead of silently claiming "no CVEs".
+"""
+
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from core.versioning import version_in_range
+from utils.logger import logger
+
+_DB_RELATIVE = "config/cve_signatures.json"
+_cache: Optional[Dict[str, Any]] = None
+
+
+def _db_path() -> Path:
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(sys._MEIPASS) / _DB_RELATIVE
+    return Path(__file__).parent.parent / _DB_RELATIVE
+
+
+def load_signature_db(path=None) -> Dict[str, Any]:
+    """Load and validate the signature DB; never raises.
+
+    Returns dict with schema_version, db_version, db_date, signatures
+    and error (None on success, a message otherwise).
+    """
+    target = Path(path) if path else _db_path()
+    empty = {"schema_version": None, "db_version": None, "db_date": None,
+             "signatures": [], "error": None}
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except Exception as exc:
+        logger.error(f"Offline CVE signature DB unavailable ({target}): {exc}")
+        return {**empty, "error": f"offline CVE signature database could not be loaded: {exc}"}
+    if not isinstance(data, dict) or not isinstance(data.get("signatures"), list):
+        return {**empty, "error": "offline CVE signature database is malformed"}
+    signatures = [s for s in data["signatures"]
+                  if isinstance(s, dict) and s.get("cve") and s.get("affected")]
+    return {
+        "schema_version": data.get("schema_version"),
+        "db_version": data.get("db_version"),
+        "db_date": data.get("db_date"),
+        "signatures": signatures,
+        "error": None,
     }
-]
+
+
+def _db() -> Dict[str, Any]:
+    global _cache
+    if _cache is None:
+        _cache = load_signature_db()
+    return _cache
+
+
+def signature_db_info() -> Dict[str, Any]:
+    """Version/date/count/error of the loaded offline signature DB."""
+    db = _db()
+    return {
+        "schema_version": db["schema_version"],
+        "db_version": db["db_version"],
+        "db_date": db["db_date"],
+        "count": len(db["signatures"]),
+        "error": db["error"],
+    }
 
 
 def _normalize(text: str) -> str:
@@ -72,22 +82,48 @@ def _normalize(text: str) -> str:
     return text.replace('_', ' ').replace('-', ' ').replace('/', ' ').strip()
 
 
-def get_vulns_for_service(service_name, banner):
-    """
-    Match a service name and banner against the local CVE signature database.
+_VERSION_AFTER = r"[\s/_-]*v?(\d+(?:\.\d+)*[a-z]*\d*)"
 
-    Patterns are matched against both the service name and the banner to reduce
-    false positives. Banner-only patterns are kept deliberately version-specific.
+
+def _extract_version(alias: str, text: str) -> Optional[str]:
+    match = re.search(re.escape(alias) + _VERSION_AFTER, text, re.IGNORECASE)
+    return match.group(1) if match else None
+
+
+def get_vulns_for_service(service_name, banner) -> List[Dict[str, Any]]:
+    """Match a service/banner against the offline signature DB by range.
+
+    Returns finding dicts (cve, severity, title, description,
+    remediation) plus match provenance: ``match_type="range"``,
+    ``matched_version`` and the signature DB version/date.
     """
     findings = []
     if not banner:
         return findings
-
-    service_name = _normalize(service_name or "").upper()
-    banner = _normalize(banner).upper()
-
-    for entry in CVE_DB:
-        pattern = _normalize(entry["pattern"]).upper()
-        if pattern in banner or pattern in service_name:
-            findings.append(entry)
+    db = _db()
+    haystacks = [str(banner), str(service_name or "")]
+    for entry in db["signatures"]:
+        version = None
+        for alias in entry.get("aliases") or [entry.get("product", "")]:
+            for text in haystacks:
+                version = _extract_version(alias, text)
+                if version:
+                    break
+            if version:
+                break
+        if not version or not version_in_range(version, entry["affected"]):
+            continue
+        findings.append({
+            "cve": entry["cve"],
+            "severity": entry.get("severity", "INFO"),
+            "title": entry.get("title", entry["cve"]),
+            "description": entry.get("description", ""),
+            "remediation": entry.get("remediation", ""),
+            "product": entry.get("product"),
+            "match_type": "range",
+            "confidence": "high",
+            "matched_version": version,
+            "signature_db_version": db["db_version"],
+            "signature_db_date": db["db_date"],
+        })
     return findings
