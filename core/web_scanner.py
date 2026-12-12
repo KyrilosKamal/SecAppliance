@@ -8,6 +8,7 @@ from typing import List, Dict, Any, Optional, Set, Tuple
 from urllib.parse import urljoin, urlsplit
 
 from utils.logger import logger
+from utils.net_utils import format_target
 from utils.scope import is_excluded
 from core.coverage import new_coverage, record_failure
 from core.database import DatabaseManager
@@ -274,9 +275,9 @@ class WebScanner:
         except (OSError, asyncio.TimeoutError) as exc:
             # A failed probe means "not identified as TLS"; the header
             # check that follows is what confirms plain HTTP.
-            logger.debug(f"No TLS detected on {host}:{port}: {exc}")
+            logger.debug(f"No TLS detected on {format_target(host, port)}: {exc}")
         except Exception as exc:
-            logger.debug(f"TLS probe failed for {host}:{port}: {exc}")
+            logger.debug(f"TLS probe failed for {format_target(host, port)}: {exc}")
         finally:
             if writer is not None:
                 writer.close()
@@ -532,7 +533,7 @@ class WebScanner:
             logger.warning(f"Timeout while checking headers for {url}")
             self._failed_header_checks[(host, port)] = "header check timed out"
             self._record_limitations([
-                f"Web assessment failed for {host}:{port}: header check "
+                f"Web assessment failed for {format_target(host, port)}: header check "
                 "timed out. Results for this target are incomplete."
             ])
         except ConnectionRefusedError:
@@ -542,7 +543,7 @@ class WebScanner:
             self._failed_header_checks[(host, port)] = (
                 "skipped: connection refused (no web service)")
             self._record_limitations([
-                f"Web assessment skipped for {host}:{port}: connection "
+                f"Web assessment skipped for {format_target(host, port)}: connection "
                 "refused, so headers/TLS were not assessed there."
             ])
         except Exception as e:
@@ -550,7 +551,7 @@ class WebScanner:
             self._failed_header_checks[(host, port)] = (
                 f"{type(e).__name__}: {e}")
             self._record_limitations([
-                f"Web assessment failed for {host}:{port}: "
+                f"Web assessment failed for {format_target(host, port)}: "
                 f"{type(e).__name__}: {e}. Results for this target are "
                 "incomplete."
             ])
@@ -622,7 +623,7 @@ class WebScanner:
                 except Exception:
                     pass
         except Exception as e:
-            logger.debug(f"SSL certificate inspection failed for {host}:{port}: {e}")
+            logger.debug(f"SSL certificate inspection failed for {format_target(host, port)}: {e}")
 
         # Then attempt a verified connection to surface the certificate errors that
         # only the verification machinery can name (hostname, untrusted issuer).
@@ -653,14 +654,14 @@ class WebScanner:
             pass
 
         if not verified:
-            logger.warning(f"TLS certificate validation failed for {host}:{port}")
+            logger.warning(f"TLS certificate validation failed for {format_target(host, port)}")
 
         # Protocol versions: three-state results, so a flaky port or a local
         # OpenSSL that cannot speak TLS 1.0/1.1 never produces a false all-clear.
         try:
             protocol_result = await self.scan_protocols(host, port)
         except Exception as exc:  # never let this sink the whole port
-            logger.debug(f"TLS protocol probe failed for {host}:{port}: {exc}")
+            logger.debug(f"TLS protocol probe failed for {format_target(host, port)}: {exc}")
             protocol_result = None
         if protocol_result:
             for finding in protocol_findings(protocol_result):
@@ -676,7 +677,7 @@ class WebScanner:
             try:
                 cipher_result = await self.scan_ciphers(host, port, protocol_result)
             except Exception as exc:  # never let this sink the whole port
-                logger.debug(f"TLS cipher probe failed for {host}:{port}: {exc}")
+                logger.debug(f"TLS cipher probe failed for {format_target(host, port)}: {exc}")
         if cipher_result:
             for finding in cipher_findings(cipher_result):
                 self._add_ssl_finding(
@@ -734,7 +735,7 @@ class WebScanner:
         try:
             facts = analyze_certificate(der, host)
         except ValueError as e:
-            logger.debug(f"Could not parse the peer certificate for {host}:{port}: {e}")
+            logger.debug(f"Could not parse the peer certificate for {format_target(host, port)}: {e}")
             return
 
         for finding in certificate_findings(facts):
@@ -815,7 +816,7 @@ class WebScanner:
             "severity": sig["severity"],
             "description": description,
             "remediation": sig["remediation"],
-            "host": f"{host}:{port}",
+            "host": format_target(host, port),
             "port": port,
             "protocol": "https",
             # Certificate metadata parsed from the DER form (None when unknown).
@@ -938,19 +939,19 @@ class WebScanner:
                 elif header_failure:
                     self.coverage["web"]["failed"] += 1
                     record_failure(self.coverage, "web",
-                                   f"{host}:{port}", header_failure)
+                                   format_target(host, port), header_failure)
                 else:
                     self.coverage["web"]["succeeded"] += 1
             except Exception as e:
                 self.coverage["web"]["failed"] += 1
-                record_failure(self.coverage, "web", f"{host}:{port}",
+                record_failure(self.coverage, "web", format_target(host, port),
                                f"{type(e).__name__}: {e}")
                 self._record_limitations([
-                    f"Web assessment failed for {host}:{port}: "
+                    f"Web assessment failed for {format_target(host, port)}: "
                     f"{type(e).__name__}: {e}. Results for this target "
                     "are incomplete."
                 ])
-                logger.error(f"Error scanning {host}:{port}: {e}")
+                logger.error(f"Error scanning {format_target(host, port)}: {e}")
 
     async def scan_targets(self, targets: List[str], ports: List[int] = None,
                            scan_id: int = None, scanned_ports: Optional[set] = None) -> None:
@@ -1039,7 +1040,23 @@ class WebScanner:
                         ])
                     logger.error(f"Web scan failed for {host_row['ip_address']}: {e}")
 
-        await asyncio.gather(*(scan_one(row) for row in hosts))
+        # NET-05: bounded scheduling — at most web_concurrency live
+        # host tasks, however large the stored inventory is (no
+        # task-per-host creation).
+        running: set = set()
+        try:
+            for row in hosts:
+                while len(running) >= max(1, self.web_concurrency):
+                    _, running = await asyncio.wait(
+                        running, return_when=asyncio.FIRST_COMPLETED)
+                running.add(asyncio.create_task(scan_one(row)))
+            if running:
+                await asyncio.wait(running)
+        except asyncio.CancelledError:
+            for task in running:
+                task.cancel()
+            await asyncio.gather(*running, return_exceptions=True)
+            raise
 
         # Merge this layer's request counters into the scan's provenance record.
         try:

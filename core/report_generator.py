@@ -8,6 +8,7 @@ from typing import Dict, Any
 from jinja2 import Environment, FileSystemLoader
 
 from utils.logger import logger
+from utils.net_utils import format_target
 from core.coverage import completeness_summary, failure_notes
 from core.signatures import load_signatures_file
 from core.vuln_lookup import get_vulns_for_service, signature_db_info
@@ -147,6 +148,8 @@ def report_state(total_findings: int, alive_hosts: int, open_ports_total: int) -
 def _target_sort_key(target: str):
     """Sort "ip:port" targets numerically, non-addresses last."""
     host, _sep, port = target.rpartition(":")
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1].replace("%25", "%").split("%")[0]
     try:
         address = ipaddress.ip_address(host)
     except ValueError:
@@ -179,6 +182,7 @@ def build_recommendations(findings) -> list:
             "description": finding.get("description", ""),
             "remediation": finding.get("remediation", ""),
             "targets": [],
+            "_targets_seen": set(),
             "kev": None,
             "epss_score": None,
         })
@@ -190,9 +194,9 @@ def build_recommendations(findings) -> list:
         if epss is not None and (group["epss_score"] is None
                                  or epss > group["epss_score"]):
             group["epss_score"] = epss
-        target = (f"{finding.get('ip')}:{finding.get('port')}"
-                  if finding.get("port") else str(finding.get("ip")))
-        if target not in group["targets"]:
+        target = format_target(finding.get('ip'), finding.get('port'))
+        if target not in group["_targets_seen"]:
+            group["_targets_seen"].add(target)
             group["targets"].append(target)
 
     rank = {severity: index for index, severity in enumerate(_SEVERITIES)}
@@ -425,8 +429,7 @@ def build_sarif_report(template_data: dict, tool_version: str) -> dict:
     results = []
     for finding in findings:
         severity = normalize_severity(finding.get("severity"))
-        target = (f"{finding.get('ip')}:{finding.get('port')}"
-                  if finding.get("port") else str(finding.get("ip")))
+        target = format_target(finding.get('ip'), finding.get('port'))
         message = f"{finding.get('title')} on {target} ({severity})"
         if finding.get("description"):
             message += f": {finding['description']}"
@@ -709,6 +712,10 @@ class HTMLReportGenerator:
         scan_data = await self._get_scan_data(scan_id)
         hosts_data = await self._get_hosts_data(scan_id)
         vulnerabilities_by_host, flat_vulnerabilities = await self._get_vulnerabilities_data(scan_id)
+        for host_ip, rows in vulnerabilities_by_host.items():
+            for row in rows:
+                row["target_display"] = format_target(
+                    host_ip, row.get("port"))
         active_connections, conn_status = await self._get_active_connections_data(scan_id)
         derived_ports = await self._get_derived_ports_data(scan_id)
         online_cves = await self._get_online_cves_data(scan_id)
@@ -716,12 +723,19 @@ class HTMLReportGenerator:
 
         # 1. Populate CVE findings first (CVE severities feed the counts)
         cve_findings = []
+        # PERF-01 safe win: identical banners (the common fleet case)
+        # are matched against the offline DB once per report, not once
+        # per host. Totals are unchanged; the report still materializes
+        # hosts/findings in memory (pagination deferred, see TODO).
+        vuln_cache = {}
         for port_info in port_data:
             banner = port_info['banner']
             service = port_info['service_name']
 
-            # CVE Lookup
-            vulns = get_vulns_for_service(service, banner)
+            cache_key = (service, banner)
+            if cache_key not in vuln_cache:
+                vuln_cache[cache_key] = get_vulns_for_service(service, banner)
+            vulns = vuln_cache[cache_key]
             for v in vulns:
                 cve_findings.append({
                     "ip": port_info['ip_address'],
@@ -901,9 +915,9 @@ class HTMLReportGenerator:
         # Limitations: stored notes + signature validation (INV-05) +
         # coverage failures (REL-01) + static web coverage (WEB-04).
         scan_notes = list(scan_data.get("notes") or [])
+        db_info = signature_db_info()
         for note in (
-                [signature_db_info()["error"]]
-                if signature_db_info()["error"] else []
+                [db_info["error"]] if db_info["error"] else []
         ) + [
             f"Signature validation failed (config/signatures.json): "
             f"{error}. The affected checks were not run."
@@ -939,7 +953,7 @@ class HTMLReportGenerator:
             "completeness_text": completeness_text,
             "exposure_findings_count": len(exposure_findings),
             "exposure_breakdown": exposure_breakdown,
-            "offline_signature_db": signature_db_info(),
+            "offline_signature_db": db_info,
             "report_state": report_state(
                 total_vulnerabilities, total_hosts_alive, total_open_ports
             ),
