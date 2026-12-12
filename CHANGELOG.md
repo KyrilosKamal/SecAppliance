@@ -12,6 +12,9 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
   GitHub Pages (privacy-first positioning, install/quick-start, honest
   limitations), served from `docs/` with `.nojekyll`. Live at
   https://kyriloskamal.github.io/SecAppliance/ once Pages is enabled.
+- **Website install steps**: the site's Install section is now a numbered
+  four-step guide (check Python 3.11+, pick pipx / pip-in-venv / clone,
+  verify with `secappliance --version`, first scan) matching the README.
 
 ## [3.0.0] - 2026-12-12
 

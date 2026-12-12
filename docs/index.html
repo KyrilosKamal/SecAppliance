@@ -95,6 +95,20 @@ ul.plain strong{color:var(--text)}
 .stat{background:var(--panel2);border:1px solid var(--border);border-radius:var(--radius);padding:24px 12px}
 .stat .n{font-size:1.9rem;font-weight:800;color:var(--cyan);display:block;line-height:1.1}
 .stat .l{color:var(--muted);font-size:.9rem}
+
+ol.steps{list-style:none;counter-reset:step;margin:0 0 48px;padding:0;display:grid;gap:18px}
+ol.steps>li{counter-increment:step;background:var(--panel2);border:1px solid var(--border);
+  border-radius:var(--radius);padding:26px 28px 8px 84px;position:relative;min-width:0}
+ol.steps>li::before{content:counter(step);position:absolute;left:24px;top:24px;width:38px;height:38px;
+  border-radius:50%;background:var(--blue2);color:#fff;font-weight:800;font-size:1.1rem;
+  display:flex;align-items:center;justify-content:center}
+ol.steps h3{margin:4px 0 8px;font-size:1.2rem}
+ol.steps p{color:var(--muted);margin:0 0 18px;max-width:52em}
+.options{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-bottom:18px}
+.option{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:20px;min-width:0}
+.option h4{margin:0 0 8px;font-size:1.02rem}
+.option p{font-size:.94rem;margin-bottom:14px}
+.option .rec{color:var(--green);font-weight:700}
 .notice{border:1px solid #3a2c07;background:#1d1808;border-radius:var(--radius);padding:20px 24px;color:#e8d9ae}
 .notice strong{color:var(--amber)}
 footer{border-top:1px solid var(--border);padding:40px 0 48px;color:var(--muted);font-size:.95rem}
@@ -103,13 +117,16 @@ footer{border-top:1px solid var(--border);padding:40px 0 48px;color:var(--muted)
 @media (max-width:900px){
   .hero-grid,.privacy,.two{grid-template-columns:1fr}
   .grid{grid-template-columns:1fr 1fr}
+  .options{grid-template-columns:1fr}
   .stats{grid-template-columns:1fr 1fr}
   h1{font-size:2.2rem}
   .nav nav{display:none}
   section{padding:48px 0}
   .hero{padding:48px 0 44px}
 }
-@media (max-width:560px){.grid{grid-template-columns:1fr}}
+@media (max-width:560px){.grid{grid-template-columns:1fr}
+  ol.steps>li{padding:22px 18px 4px 18px}
+  ol.steps>li::before{position:static;margin-bottom:12px}}
 @media (prefers-reduced-motion:reduce){
   html{scroll-behavior:auto}
   *,*::before,*::after{transition:none!important;animation:none!important}
@@ -258,29 +275,91 @@ footer{border-top:1px solid var(--border);padding:40px 0 48px;color:var(--muted)
 </section>
 
 <section id="install" class="alt">
-  <div class="wrap two">
-    <div>
-      <h2>Install</h2>
-      <p class="sub">Not on PyPI — install straight from GitHub.
-      <a href="https://pipx.pypa.io/">pipx</a> gives SecAppliance its own
-      isolated environment and puts the <code>secappliance</code> command on
-      your PATH.</p>
-      <div class="codeblock">
-        <button class="copy" type="button" data-copy="pipx install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.0.0">Copy</button>
-        <pre><code>pipx install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.0.0
-<span class="c"># or, in a virtual environment you manage:</span>
+  <div class="wrap">
+    <h2>Install in four steps</h2>
+    <p class="sub">SecAppliance is <strong>not on PyPI yet</strong> — install it
+    straight from GitHub. It runs on Linux, Windows, and macOS.</p>
+
+    <ol class="steps">
+      <li>
+        <h3>Check your Python version</h3>
+        <p>SecAppliance needs <strong>Python 3.11 or higher</strong>. Check
+        what you have:</p>
+        <div class="codeblock">
+          <button class="copy" type="button" data-copy="python3 --version">Copy</button>
+          <pre><code>python3 --version   <span class="c"># Linux / macOS</span>
+python --version    <span class="c"># Windows</span></code></pre>
+        </div>
+        <p>If the version is below 3.11, install a newer Python from
+        <a href="https://www.python.org/downloads/">python.org</a> first.</p>
+      </li>
+
+      <li>
+        <h3>Pick one install method</h3>
+        <p>All three install the same v3.0.0 release and give you the
+        <code>secappliance</code> command.</p>
+        <div class="options">
+          <div class="option">
+            <h4>Option A — pipx <span class="rec">(recommended)</span></h4>
+            <p><a href="https://pipx.pypa.io/">pipx</a> gives SecAppliance its
+            own isolated environment and puts the command on your PATH. If
+            you don't have pipx yet, install it from the pipx site first.</p>
+            <div class="codeblock">
+              <button class="copy" type="button" data-copy="pipx install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.0.0">Copy</button>
+              <pre><code>pipx install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.0.0</code></pre>
+            </div>
+          </div>
+          <div class="option">
+            <h4>Option B — pip in a virtual environment</h4>
+            <p>Create and activate a virtual environment, then install into
+            it:</p>
+            <div class="codeblock">
+              <button class="copy" type="button" data-copy="python3 -m venv .venv&#10;source .venv/bin/activate&#10;pip install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.0.0">Copy</button>
+              <pre><code>python3 -m venv .venv
+source .venv/bin/activate   <span class="c"># Linux / macOS</span>
+<span class="c"># Windows: .venv\Scripts\activate</span>
 pip install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.0.0</code></pre>
-      </div>
-      <div class="codeblock">
-        <button class="copy" type="button" data-copy="secappliance --version">Copy</button>
-        <pre><code>secappliance --version   <span class="c"># SecAppliance 3.0.0</span>
-secappliance --help</code></pre>
-      </div>
-      <p class="sub">Prefer source? Clone the repo and run
-      <code>python main.py</code> inside a virtual environment — see the
-      <a href="https://github.com/KyrilosKamal/SecAppliance#installation">README</a>.</p>
-    </div>
-    <div>
+            </div>
+          </div>
+          <div class="option">
+            <h4>Option C — clone from source</h4>
+            <p>For development, or if you want to read the code first. The
+            scanner must run inside a virtual environment:</p>
+            <div class="codeblock">
+              <button class="copy" type="button" data-copy="git clone https://github.com/KyrilosKamal/SecAppliance.git&#10;cd SecAppliance&#10;python3 -m venv .venv&#10;source .venv/bin/activate&#10;pip install .">Copy</button>
+              <pre><code>git clone https://github.com/KyrilosKamal/SecAppliance.git
+cd SecAppliance
+python3 -m venv .venv
+source .venv/bin/activate   <span class="c"># Linux / macOS</span>
+<span class="c"># Windows: .venv\Scripts\activate</span>
+pip install .</code></pre>
+            </div>
+            <p>Full source instructions, including Windows PowerShell
+            activation, are in the
+            <a href="https://github.com/KyrilosKamal/SecAppliance#installation">README</a>.</p>
+          </div>
+        </div>
+      </li>
+
+      <li>
+        <h3>Verify the installation</h3>
+        <p>The version command should print <code>SecAppliance 3.0.0</code>:</p>
+        <div class="codeblock">
+          <button class="copy" type="button" data-copy="secappliance --version">Copy</button>
+          <pre><code>secappliance --version   <span class="c"># SecAppliance 3.0.0</span>
+secappliance --help      <span class="c"># all options</span></code></pre>
+        </div>
+      </li>
+
+      <li>
+        <h3>Run your first scan</h3>
+        <p>You're ready — head to the <a href="#quick-start">quick start</a>
+        below. Remember: scan only systems you own or have explicit written
+        permission to test.</p>
+      </li>
+    </ol>
+
+    <div id="quick-start">
       <h2>Quick start</h2>
       <p class="sub">Point it at systems you own or are authorized to test.</p>
       <div class="codeblock">
