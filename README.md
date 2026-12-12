@@ -6,7 +6,7 @@
 
 [![Python Version](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-646%20passing-brightgreen)](#development-and-testing)
+[![Tests](https://img.shields.io/badge/tests-735%20passing-brightgreen)](#development-and-testing)
 
 SecAppliance is an asynchronous network security scanner designed for authorized vulnerability assessments.
 
@@ -50,8 +50,9 @@ It discovers live hosts, scans ports, grabs service banners, checks web services
 - **Host discovery:** Identifies responsive hosts before scanning their services.
 
 ### Web and TLS Security Checks
-- Security header analysis.
-- Certificate analysis, including expiration, key size, signature algorithm, SAN, and hostname matching for named targets.
+- Security header analysis with **value validation** (HSTS max-age, X-Frame-Options, X-Content-Type-Options, CSP directives incl. `frame-ancestors`, Referrer-Policy) — an ineffective value such as `Strict-Transport-Security: max-age=0` is reported, not passed.
+- **Scope-checked redirects:** HTTP redirects are followed manually (max 5 hops); destinations outside the authorized scope or excluded are never contacted and are recorded as scan limitations.
+- Certificate analysis, including expiration (exact-timestamp, sub-day accurate), not-yet-valid detection, key size, signature algorithm, SAN, and hostname/IP-SAN matching.
 - Detection of obsolete TLS protocol versions (TLS 1.0 and TLS 1.1).
 - Weak cipher group checks: NULL, EXPORT, RC4, DES, 3DES, and anonymous.
 
@@ -74,7 +75,7 @@ Checks that could not run are listed in the report's **Scan Limitations** sectio
 - Guards prevent credentials from being sent across an entire IP range accidentally.
 
 ### Scope and Accountability
-- `--exclude` excludes addresses or CIDR ranges.
+- `--exclude` excludes addresses or CIDR ranges, including resolved addresses of hostname targets: hostnames resolve once, excluded addresses are dropped, and connections are pinned to the approved IPs (Host/SNI use the pinned address — virtual-hosted sites may return their default vhost).
 - `--max-hosts` limits the number of hosts scanned.
 - `--i-have-authorization` records an authorization attestation.
 - `--operator` records the operator's name in the report.
@@ -511,7 +512,7 @@ SecAppliance/
 ├── utils/                       # Logger, network utilities, scope,
 │                                # rate limiting
 │
-├── tests/                       # Offline pytest suite (646 tests)
+├── tests/                       # Offline pytest suite (735 tests)
 │
 ├── docs/
 │   ├── REVIEW_FIXES.md          # Engineering log
@@ -547,7 +548,7 @@ pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest -q
 ```
 
-The test suite contains 646 tests and runs offline without requiring a live network.
+The test suite contains 735 tests and runs offline without requiring a live network.
 
 ### Smoke Tests
 
@@ -594,7 +595,7 @@ Understanding the scanner's limitations is important when interpreting results.
 - **TCP only:** UDP scanning and OS fingerprinting are not supported.
 - **Passive banner grabbing:** Banner grabbing on non-HTTP ports is passive. Service identification relies on the banner and port number.
 - **HTTP/HTTPS detection:** Ports 443 and 8443 are assumed to use TLS. Other web ports receive a short TLS handshake probe, adding one extra handshake per non-standard port.
-- **Rate limiting scope:** `--rate` limits connection attempts, not packets. Reverse DNS, followed redirects in `aiohttp`, CIRCL lookups, and internal operations of `paramiko`/`pywinrm` are not throttled.
+- **Rate limiting scope:** `--rate` limits connection attempts, not packets. Reverse DNS, scope-checked redirect hops, CIRCL lookups, and internal operations of `paramiko`/`pywinrm` are not throttled.
 - **Reverse DNS:** Lookups are bounded and run in a daemon thread. Threads can outlive a timeout but never block process exit.
 
 **Example scan duration:**
