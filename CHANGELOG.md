@@ -37,6 +37,37 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
     CVE → HTML/JSON/SARIF → `--fail-on` exit → limitations; 683 tests
     total).
 
+  - **Audit Phase B — detection correctness** (external audit, verified
+    in code):
+    - TLS-01: a certificate expired less than 24 hours ago is reported as
+      expired (High), not "expiring soon"; expiry state comes from the
+      exact timestamp.
+    - TLS-03: not-yet-valid certificates produce a dedicated finding with
+      activation/check timestamps.
+    - TLS-02: scanning by IP reports a mismatch only when the certificate
+      carries IP SANs for other addresses; DNS-only certificates stay
+      unflagged.
+    - WEB-01: IPv6 literals (including zone ids) are bracketed in every
+      constructed URL.
+    - WEB-02: security headers are validated by value — `HSTS max-age=0`,
+      invalid X-Frame-Options/X-Content-Type-Options, weak CSP directives
+      and invalid Referrer-Policy are findings carrying the observed
+      value. Referrer-Policy is now checked (Low).
+    - WEB-03: CSP `frame-ancestors` suppresses the missing
+      X-Frame-Options finding; missing CSP is Medium, not High.
+    - TLS-04: the TLS-port probe tolerates legacy TLS, so a TLS-1.0-only
+      service on a nonstandard port is identified as TLS, not HTTP.
+    - INV-01: handshake resets/EOF are `not_testable`, never proof a
+      protocol is rejected.
+    - INV-02: certificate errors classify by OpenSSL verify code first,
+      message text only as fallback.
+    - CVE-01: high-confidence online CVE version-range matches appear in
+      SARIF and trip `--fail-on`; low-confidence product-only matches
+      remain informational and never gate. Totals/risk-score exclusion
+      unchanged.
+    - CVE-03: offline matches on distro-suffixed banner versions are
+      medium confidence with a possible-backport note.
+
 ## [3.0.0] - 2026-12-12
 
 Stable production release: packaging, JSON/SARIF output, detection depth,

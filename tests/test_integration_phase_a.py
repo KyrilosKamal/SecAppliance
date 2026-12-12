@@ -159,7 +159,7 @@ def test_integration_full_pipeline_phase_a(monkeypatch, workdir):
                 "-o", str(out_dir),
             ])
 
-            # --fail-on high: expired certificate / missing CSP are High
+            # --fail-on high: expired certificate is High
             # -> exit 2, after reports were written.
             assert result.exit_code == 2, result.output
             # Redirect destination (other port) was never contacted (SEC-01).
@@ -214,11 +214,12 @@ def test_integration_single_target_web_only_redirect_and_exclusion(
                 "--exclude", "127.0.0.2",
                 "-p", "22",
                 "-w", str(web.port),
-                "--format", "all", "--fail-on", "high",
+                "--format", "all", "--fail-on", "medium",
                 "-o", str(out_dir),
             ])
 
-            # Missing CSP is High -> exit 2 proves the web assessment ran
+            # Missing CSP is Medium (WEB-03) -> exit 2 proves the web
+            # assessment ran
             # even though the port scan found nothing open (NET-02).
             assert result.exit_code == 2, result.output
             assert web.hits, "uncovered web port must be requested"

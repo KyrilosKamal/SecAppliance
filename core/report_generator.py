@@ -174,7 +174,8 @@ def build_recommendations(findings) -> list:
         if epss is not None and (group["epss_score"] is None
                                  or epss > group["epss_score"]):
             group["epss_score"] = epss
-        target = f"{finding.get('ip')}:{finding.get('port')}"
+        target = (f"{finding.get('ip')}:{finding.get('port')}"
+                  if finding.get("port") else str(finding.get("ip")))
         if target not in group["targets"]:
             group["targets"].append(target)
 
@@ -201,6 +202,43 @@ def build_recommendations(findings) -> list:
             "epss_score": group.get("epss_score"),
         })
     return recommendations
+
+
+#: Online match types that confirm an affected version (CVE-01). A
+#: product-only match does not, and must never trip a security gate.
+_GATE_MATCH_TYPES = frozenset({"range", "cpe", "exact", "version"})
+
+
+def build_gate_findings(findings, online_cves) -> list:
+    """Findings for SARIF and the ``--fail-on`` gate (CVE-01).
+
+    The canonical findings list drives totals, breakdown and risk score,
+    and online CVEs stay out of those (documented design). But a
+    high-confidence online version-range match is a real finding: it
+    belongs in SARIF and must trip ``--fail-on``. Low-confidence
+    product-only matches stay informational (HTML/JSON only).
+    """
+    gate = list(findings or [])
+    for row in online_cves or []:
+        if str(row.get("confidence") or "").lower() != "high":
+            continue
+        if str(row.get("match_type") or "").lower() not in _GATE_MATCH_TYPES:
+            continue
+        gate.append({
+            "source": "online_cve",
+            "ip": row.get("ip_address") or row.get("ip"),
+            "port": row.get("port"),
+            "title": row.get("cve_id") or row.get("cve") or row.get("title"),
+            "severity": normalize_severity(row.get("severity")),
+            "description": row.get("summary") or row.get("description", ""),
+            "remediation": row.get("remediation", ""),
+            "match_type": row.get("match_type"),
+            "confidence": row.get("confidence"),
+            "matched_version": row.get("matched_version"),
+            "kev": row.get("kev"),
+            "epss_score": row.get("epss_score"),
+        })
+    return gate
 
 
 def findings_at_or_above(findings, threshold: str) -> list:
@@ -285,6 +323,9 @@ def build_json_report(template_data: dict, tool_version: str) -> dict:
             "online_cve_findings_count": template_data.get("online_cves_count"),
         },
         "findings": list(template_data.get("findings") or []),
+        "gate_findings": list(
+            template_data.get("gate_findings")
+            or template_data.get("findings") or []),
         "recommendations": list(template_data.get("recommendations") or []),
         "offline_signature_db": template_data.get("offline_signature_db"),
         "offline_cve_findings": list(template_data.get("cve_findings") or []),
@@ -328,7 +369,11 @@ def build_sarif_report(template_data: dict, tool_version: str) -> dict:
     finding title; the severity travels in rule/result properties because
     SARIF levels only have error/warning/note.
     """
-    findings = list(template_data.get("findings") or [])
+    # SARIF carries the gate list: canonical findings plus high-confidence
+    # online CVE matches (CVE-01). Fall back to canonical for old data.
+    findings = list(
+        template_data.get("gate_findings")
+        or template_data.get("findings") or [])
 
     rules = []
     seen_rules = {}
@@ -354,7 +399,8 @@ def build_sarif_report(template_data: dict, tool_version: str) -> dict:
     results = []
     for finding in findings:
         severity = normalize_severity(finding.get("severity"))
-        target = f"{finding.get('ip')}:{finding.get('port')}"
+        target = (f"{finding.get('ip')}:{finding.get('port')}"
+                  if finding.get("port") else str(finding.get("ip")))
         message = f"{finding.get('title')} on {target} ({severity})"
         if finding.get("description"):
             message += f": {finding['description']}"
@@ -699,7 +745,9 @@ class HTMLReportGenerator:
             }
 
         # 2. Weighted risk score from the SAME findings list. Online CVEs are
-        # deliberately excluded: they are OSINT context, not observed findings.
+        # deliberately excluded from totals/score: they are OSINT context,
+        # not observed findings. High-confidence online matches DO join
+        # SARIF and the --fail-on gate via gate_findings (CVE-01).
         weights = {"CRITICAL": 15, "HIGH": 8, "MEDIUM": 4, "LOW": 1, "INFO": 0.5}
         total_score = sum(weights[finding["severity"]] for finding in findings)
 
@@ -788,6 +836,7 @@ class HTMLReportGenerator:
             "scan_start_time": scan_data.get("start_time"),
             "scan_end_time": scan_data.get("end_time"),
             "findings": findings,
+            "gate_findings": build_gate_findings(findings, online_cves),
             "target_range": scan_data["target_range"],
             "scan_date": scan_data["start_time"][:10] if scan_data["start_time"] else "Unknown",
             "total_hosts": total_hosts,
@@ -882,7 +931,9 @@ class HTMLReportGenerator:
                 paths[fmt] = str(path)
                 logger.info(f"{fmt.upper()} report generated: {path}")
 
-            return {"paths": paths, "findings": template_data["findings"]}
+            return {"paths": paths, "findings": template_data["findings"],
+                    "gate_findings": template_data.get(
+                        "gate_findings", template_data["findings"])}
 
         except Exception as e:
             logger.error(f"Failed to generate report for scan {scan_id}: {e}")

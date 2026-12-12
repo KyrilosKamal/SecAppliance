@@ -346,7 +346,7 @@ def scan(
         "html", "--format", help="Report format: html, json, sarif or all."
     ),
     fail_on: Optional[str] = typer.Option(
-        None, "--fail-on", help="Exit with code 2 after writing reports if any finding is at or above this severity: critical, high, medium or low."
+        None, "--fail-on", help="Exit with code 2 after writing reports if any finding is at or above this severity: critical, high, medium or low. Includes high-confidence online CVE matches; low-confidence product-only matches never gate."
     ),
 ):
     """
@@ -659,7 +659,7 @@ def scan(
             )
             for fmt, report_path in result["paths"].items():
                 console.print(f"[green]{fmt.upper()} report generated: {report_path}[/green]")
-            return result["findings"]
+            return result.get("gate_findings", result["findings"])
 
         except Exception as e:
             logger.exception("Scan failed")

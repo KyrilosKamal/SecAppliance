@@ -90,6 +90,21 @@ def _extract_version(alias: str, text: str) -> Optional[str]:
     return match.group(1) if match else None
 
 
+def _extract_version_and_suffix(alias: str, text: str):
+    """Version plus any distribution packaging suffix that follows it.
+
+    ``Apache/2.4.49-1ubuntu4.7`` -> (``2.4.49``, ``-1ubuntu4.7``). The
+    suffix is evidence the banner is a distro build, which may carry
+    backported fixes invisible to upstream range matching (CVE-03).
+    """
+    match = re.search(
+        re.escape(alias) + _VERSION_AFTER + r"([-+~][^\s)]*)?",
+        text, re.IGNORECASE)
+    if not match:
+        return None, None
+    return match.group(1), match.group(2)
+
+
 def get_vulns_for_service(service_name, banner) -> List[Dict[str, Any]]:
     """Match a service/banner against the offline signature DB by range.
 
@@ -104,25 +119,39 @@ def get_vulns_for_service(service_name, banner) -> List[Dict[str, Any]]:
     haystacks = [str(banner), str(service_name or "")]
     for entry in db["signatures"]:
         version = None
+        suffix = None
         for alias in entry.get("aliases") or [entry.get("product", "")]:
             for text in haystacks:
-                version = _extract_version(alias, text)
+                version, suffix = _extract_version_and_suffix(alias, text)
                 if version:
                     break
             if version:
                 break
         if not version or not version_in_range(version, entry["affected"]):
             continue
+        description = entry.get("description", "")
+        confidence = "high"
+        if suffix:
+            # CVE-03: distro builds backport fixes without changing the
+            # upstream version, so this match is not confirmed vulnerable.
+            confidence = "medium"
+            description = (
+                f"{description} Banner version {version}{suffix} carries a "
+                "distribution packaging suffix; the distribution may have "
+                "backported the fix, so verify the package changelog "
+                "before treating this as confirmed vulnerable."
+            )
         findings.append({
             "cve": entry["cve"],
             "severity": entry.get("severity", "INFO"),
             "title": entry.get("title", entry["cve"]),
-            "description": entry.get("description", ""),
+            "description": description,
             "remediation": entry.get("remediation", ""),
             "product": entry.get("product"),
             "match_type": "range",
-            "confidence": "high",
+            "confidence": confidence,
             "matched_version": version,
+            "distribution_suffix": suffix,
             "signature_db_version": db["db_version"],
             "signature_db_date": db["db_date"],
         })

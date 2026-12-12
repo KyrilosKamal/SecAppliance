@@ -100,8 +100,8 @@ def allow_legacy(monkeypatch, allow=("TLSv1.0", "TLSv1.1")):
         (ssl_error("TLSV1_ALERT_PROTOCOL_VERSION"), "rejected"),
         (ssl_error("SSLV3_ALERT_HANDSHAKE_FAILURE"), "rejected"),
         (ssl_error("TLSV1_ALERT_INSUFFICIENT_SECURITY"), "rejected"),
-        (ConnectionResetError("reset"), "rejected"),
-        (EOFError("eof"), "rejected"),
+        (ConnectionResetError("reset"), "unknown"),  # INV-01: reset proves nothing
+        (EOFError("eof"), "unknown"),
         (ValueError("bad version"), "local"),
         (ssl_error("NO_PROTOCOLS_AVAILABLE"), "local"),
         (ssl_error("NO_CIPHERS_AVAILABLE"), "local"),
@@ -167,7 +167,9 @@ def test_only_tls12_accepted(monkeypatch):
 
     assert result["baseline_ok"] is True
     assert result["results"]["TLSv1.2"] == "accepted"
-    assert result["results"]["TLSv1.3"] == "rejected"
+    # INV-01: a reset/EOF during the 1.3 probe is not_testable, not
+    # proof of rejection; either non-accepted state is correct here.
+    assert result["results"]["TLSv1.3"] in {"rejected", "not_testable"}
     assert protocol_findings(result) == []
 
 
@@ -314,7 +316,9 @@ def test_real_loopback_server_pinned_to_tls12(workdir):
 
     assert result["baseline_ok"] is True
     assert result["results"]["TLSv1.2"] == "accepted"
-    assert result["results"]["TLSv1.3"] == "rejected"
+    # INV-01: a reset/EOF during the 1.3 probe is not_testable, not
+    # proof of rejection; either non-accepted state is correct here.
+    assert result["results"]["TLSv1.3"] in {"rejected", "not_testable"}
     for legacy in ("TLSv1.0", "TLSv1.1"):
         assert result["results"][legacy] in {"rejected", "not_testable"}
 

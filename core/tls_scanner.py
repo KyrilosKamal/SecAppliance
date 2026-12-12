@@ -103,12 +103,20 @@ def analyze_certificate(der: bytes, target: str, now: datetime = None) -> dict:
         now = now.replace(tzinfo=timezone.utc)
 
     expires_at = cert.not_valid_after_utc
+    starts_at = cert.not_valid_before_utc
     delta = expires_at - now
-    if delta < timedelta(0):
-        days_ago = int(-delta.total_seconds() // 86400)
+    # Expiry state comes from the exact timestamp (TLS-01): a certificate
+    # that expired an hour ago is expired, not "expiring soon". The day
+    # counts are display values only, floored to whole days with a minimum
+    # of 1 for any past expiry.
+    expired = delta < timedelta(0)
+    if expired:
+        days_ago = max(1, int(-delta.total_seconds() // 86400))
         days_left = -days_ago
     else:
+        days_ago = None
         days_left = delta.days
+    not_yet_valid = now < starts_at
 
     key_type, key_size = _key_facts(cert.public_key())
 
@@ -127,15 +135,18 @@ def analyze_certificate(der: bytes, target: str, now: datetime = None) -> dict:
     hostname_checked = False
     hostname_match = None
     if is_ip_address(target):
-        # Certificate hostnames cannot be verified against an IP literal, and the
-        # verified handshake reports a mismatch for nearly every healthy IP scan.
+        # TLS-02 middle ground: a DNS-only certificate scanned by IP is
+        # expected noise (nearly every healthy hostname cert would flag),
+        # so it stays suppressed. But a certificate that carries IP SANs
+        # for OTHER addresses is positive evidence of the wrong cert.
         if san_ip:
             try:
                 wanted = str(ipaddress.ip_address(target))
             except ValueError:
                 wanted = None
-            if wanted is not None and wanted in san_ip:
-                hostname_match = True
+            if wanted is not None:
+                hostname_checked = True
+                hostname_match = wanted in san_ip
     else:
         hostname_checked = True
         candidates = san_dns if has_san else [value for value in [_subject_cn(cert)] if value]
@@ -144,9 +155,17 @@ def analyze_certificate(der: bytes, target: str, now: datetime = None) -> dict:
     return {
         "subject": cert.subject.rfc4514_string(),
         "issuer": cert.issuer.rfc4514_string(),
-        "not_before": cert.not_valid_before_utc.date().isoformat(),
+        "not_before": starts_at.date().isoformat(),
+        "not_before_at": starts_at.isoformat(),
+        "checked_at": now.isoformat(),
         "not_after": expires_at.date().isoformat(),
         "days_left": days_left,
+        "days_ago": days_ago,
+        "expired": expired,
+        "not_yet_valid": not_yet_valid,
+        "starts_in_days": (
+            max(0, (starts_at - now).days) if not_yet_valid else None
+        ),
         "self_signed": cert.issuer == cert.subject,
         "key_type": key_type,
         "key_size": key_size,
@@ -168,12 +187,32 @@ def certificate_findings(facts: dict) -> list:
     findings = []
     days_left = facts.get("days_left")
     not_after = facts.get("not_after")
+    # ``expired`` is authoritative when present (TLS-01); the days_left
+    # fallback keeps older facts dicts working.
+    expired = facts.get("expired")
+    if expired is None:
+        expired = days_left is not None and days_left < 0
+    days_ago = facts.get("days_ago")
+    if days_ago is None and expired and isinstance(days_left, int):
+        days_ago = max(1, -days_left)
 
-    if days_left is not None and days_left < 0:
+    if facts.get("not_yet_valid"):
+        findings.append({
+            "type": "not_yet_valid_certificate",
+            "extra": {
+                "not_before": facts.get("not_before_at") or facts.get("not_before"),
+                "checked_at": facts.get("checked_at"),
+                "starts_in_days": facts.get("starts_in_days"),
+                "not_after": not_after,
+                "days_left": days_left,
+            },
+        })
+
+    if expired:
         findings.append({
             "type": "expired_certificate",
             "extra": {"not_after": not_after, "days_left": days_left,
-                      "days_ago": -days_left},
+                      "days_ago": days_ago},
         })
     elif days_left is not None and days_left <= EXPIRING_SOON_DAYS:
         findings.append({
@@ -189,7 +228,7 @@ def certificate_findings(facts: dict) -> list:
                 "days_left": days_left,
                 # An expired certificate says "N days ago" for every finding, so
                 # the expired and self-signed wording always agree (fix 1).
-                "days_ago": -days_left if isinstance(days_left, int) and days_left < 0 else None,
+                "days_ago": days_ago if expired else None,
             },
         })
 
@@ -269,7 +308,10 @@ def classify_handshake_error(exc: BaseException) -> str:
     cannot attribute stays ``unknown`` (reported as ``not_testable``).
     """
     if isinstance(exc, (ConnectionResetError, EOFError, ssl.SSLEOFError)):
-        return "rejected"
+        # INV-01: a reset/EOF proves nothing about protocol support — a
+        # rate-limiting appliance or a flaky stack does the same. Safe
+        # direction is "unknown" (not_testable), never a finding.
+        return "unknown"
     if isinstance(exc, ValueError):
         return "local"
     if isinstance(exc, ssl.SSLError):
