@@ -58,6 +58,7 @@ def test_packages_and_package_data_declared():
         assert package in include
     package_data = setuptools_cfg["package-data"]
     assert "signatures.json" in package_data["config"]
+    assert "cve_signatures.json" in package_data["config"]
     assert "*.html" in package_data["reporting.templates"]
     assert "*.css" in package_data["reporting.templates"]
 

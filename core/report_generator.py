@@ -8,7 +8,7 @@ from typing import Dict, Any
 from jinja2 import Environment, FileSystemLoader
 
 from utils.logger import logger
-from core.vuln_lookup import get_vulns_for_service
+from core.vuln_lookup import get_vulns_for_service, signature_db_info
 
 def resource_path(relative_path: str = "") -> Path:
     """Get absolute path to resource, works for dev and for PyInstaller"""
@@ -76,6 +76,11 @@ def build_findings(vulnerabilities, cve_findings, port_data, signatures) -> list
             "severity": normalize_severity(row.get("severity")),
             "description": row.get("description", ""),
             "remediation": row.get("remediation", ""),
+            "match_type": row.get("match_type"),
+            "confidence": row.get("confidence"),
+            "matched_version": row.get("matched_version"),
+            "kev": row.get("kev"),
+            "epss_score": row.get("epss_score"),
         })
 
     # Port-exposure findings keep the signature text so the recommendation
@@ -158,7 +163,17 @@ def build_recommendations(findings) -> list:
             "description": finding.get("description", ""),
             "remediation": finding.get("remediation", ""),
             "targets": [],
+            "kev": None,
+            "epss_score": None,
         })
+        if finding.get("kev"):
+            group["kev"] = True
+        elif group["kev"] is None and finding.get("kev") is False:
+            group["kev"] = False
+        epss = finding.get("epss_score")
+        if epss is not None and (group["epss_score"] is None
+                                 or epss > group["epss_score"]):
+            group["epss_score"] = epss
         target = f"{finding.get('ip')}:{finding.get('port')}"
         if target not in group["targets"]:
             group["targets"].append(target)
@@ -166,7 +181,9 @@ def build_recommendations(findings) -> list:
     rank = {severity: index for index, severity in enumerate(_SEVERITIES)}
     ordered = sorted(
         groups.values(),
-        key=lambda group: (rank.get(group["severity"], len(_SEVERITIES)),
+        key=lambda group: (0 if group.get("kev") else 1,
+                           rank.get(group["severity"], len(_SEVERITIES)),
+                           -(group.get("epss_score") or 0.0),
                            group["title"] or ""),
     )
     recommendations = []
@@ -180,6 +197,8 @@ def build_recommendations(findings) -> list:
             "remediation": group["remediation"],
             "targets": kept,
             "extra_targets": len(targets) - len(kept),
+            "kev": group.get("kev"),
+            "epss_score": group.get("epss_score"),
         })
     return recommendations
 
@@ -267,6 +286,7 @@ def build_json_report(template_data: dict, tool_version: str) -> dict:
         },
         "findings": list(template_data.get("findings") or []),
         "recommendations": list(template_data.get("recommendations") or []),
+        "offline_signature_db": template_data.get("offline_signature_db"),
         "offline_cve_findings": list(template_data.get("cve_findings") or []),
         "online_cve_findings": list(template_data.get("online_cves") or []),
         "scan_limitations": list(template_data.get("scan_notes") or []),
@@ -356,6 +376,11 @@ def build_sarif_report(template_data: dict, tool_version: str) -> dict:
                 "source": finding.get("source"),
                 "ip": finding.get("ip"),
                 "port": finding.get("port"),
+                "matchType": finding.get("match_type"),
+                "confidence": finding.get("confidence"),
+                "matchedVersion": finding.get("matched_version"),
+                "kev": finding.get("kev"),
+                "epssScore": finding.get("epss_score"),
             },
         })
 
@@ -616,9 +641,13 @@ class HTMLReportGenerator:
                     "port": port_info['port'],
                     "service": f"{service} ({banner})",
                     "cve": v['cve'],
+                    "title": v.get('title'),
                     "severity": v['severity'],
                     "description": v.get('description', ''),
-                    "remediation": v['remediation']
+                    "remediation": v['remediation'],
+                    "match_type": v.get('match_type'),
+                    "confidence": v.get('confidence'),
+                    "matched_version": v.get('matched_version'),
                 })
 
         # Calculate summary statistics
@@ -769,7 +798,10 @@ class HTMLReportGenerator:
             "open_ports_total": total_open_ports,
             "scan_status": scan_data.get("status"),
             # Checks that could not run; shown so a skipped check never reads as clean.
-            "scan_notes": list(scan_data.get("notes") or []),
+            "scan_notes": list(scan_data.get("notes") or []) + (
+                [signature_db_info()["error"]] if signature_db_info()["error"] else []
+            ),
+            "offline_signature_db": signature_db_info(),
             "report_state": report_state(
                 total_vulnerabilities, total_hosts_alive, total_open_ports
             ),

@@ -18,7 +18,7 @@ def _parse_timestamp(value: str) -> Optional[datetime]:
 
 
 #: Latest schema version. Bump together with a new MIGRATIONS entry.
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 def _parse_scope_json(value):
@@ -115,12 +115,26 @@ async def _migration_4_scan_notes(connection) -> None:
     await _ensure_column(connection, "scans", "notes_json", "TEXT")
 
 
+async def _migration_5_online_cve_enrichment(connection) -> None:
+    """Store match provenance and KEV/EPSS enrichment on online CVEs."""
+    for column, decl in (
+        ("match_type", "TEXT"),
+        ("confidence", "TEXT"),
+        ("kev", "INTEGER"),
+        ("kev_date_added", "TEXT"),
+        ("epss_score", "REAL"),
+        ("epss_percentile", "REAL"),
+    ):
+        await _ensure_column(connection, "online_cves", column, decl)
+
+
 #: Ordered migrations: (version, name, coroutine taking a connection).
 MIGRATIONS = (
     (1, "baseline", _migration_1_baseline),
     (2, "active_connections_host_id", _migration_2_connection_host_id),
     (3, "operator_scope", _migration_3_operator_scope),
     (4, "scan_notes", _migration_4_scan_notes),
+    (5, "online_cve_enrichment", _migration_5_online_cve_enrichment),
 )
 
 
@@ -281,6 +295,12 @@ class DatabaseManager:
                         summary TEXT,
                         severity TEXT,
                         cvss_score REAL,
+                        match_type TEXT,
+                        confidence TEXT,
+                        kev INTEGER,
+                        kev_date_added TEXT,
+                        epss_score REAL,
+                        epss_percentile REAL,
                         timestamp TEXT NOT NULL,
                         FOREIGN KEY (host_id) REFERENCES hosts (id) ON DELETE CASCADE
                     )
@@ -947,8 +967,10 @@ class DatabaseManager:
                 await self.connection.executemany(
                     """
                     INSERT INTO online_cves
-                    (host_id, cve_id, summary, severity, cvss_score, timestamp)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    (host_id, cve_id, summary, severity, cvss_score,
+                     match_type, confidence, kev, kev_date_added,
+                     epss_score, epss_percentile, timestamp)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     [
                         (
@@ -957,6 +979,12 @@ class DatabaseManager:
                             row.get("summary"),
                             row.get("severity"),
                             row.get("cvss_score"),
+                            row.get("match_type"),
+                            row.get("confidence"),
+                            None if row.get("kev") is None else int(bool(row["kev"])),
+                            row.get("kev_date_added"),
+                            row.get("epss_score"),
+                            row.get("epss_percentile"),
                             timestamp,
                         )
                         for row in cves
@@ -971,13 +999,10 @@ class DatabaseManager:
 
     async def get_online_cves(self, scan_id: int) -> List[Dict[str, Any]]:
         """
-        Retrieve online CVE findings for a scan, most severe first.
+        Retrieve online CVE findings for a scan, exploited first.
 
-        Args:
-            scan_id: The ID of the scan.
-
-        Returns:
-            Dictionaries with ip_address, cve_id, summary, severity and cvss_score.
+        Known-exploited (KEV) findings sort before others, then severity,
+        then EPSS, then CVSS. ``kev`` is True/False/None (unknown).
         """
         if not self.connection:
             raise RuntimeError("Database not connected. Call connect() first.")
@@ -985,11 +1010,14 @@ class DatabaseManager:
         try:
             cursor = await self.connection.execute(
                 """
-                SELECT h.ip_address, o.cve_id, o.summary, o.severity, o.cvss_score
+                SELECT h.ip_address, o.cve_id, o.summary, o.severity, o.cvss_score,
+                       o.match_type, o.confidence, o.kev, o.kev_date_added,
+                       o.epss_score, o.epss_percentile
                 FROM online_cves o
                 JOIN hosts h ON o.host_id = h.id
                 WHERE h.scan_id = ?
-                ORDER BY CASE UPPER(o.severity)
+                ORDER BY CASE WHEN o.kev = 1 THEN 0 ELSE 1 END,
+                         CASE UPPER(o.severity)
                              WHEN 'CRITICAL' THEN 0
                              WHEN 'HIGH' THEN 1
                              WHEN 'MEDIUM' THEN 2
@@ -997,6 +1025,7 @@ class DatabaseManager:
                              ELSE 4
                          END,
                          h.ip_address,
+                         o.epss_score DESC,
                          o.cvss_score DESC
                 """,
                 (scan_id,)
@@ -1009,6 +1038,12 @@ class DatabaseManager:
                     "summary": row[2] or "",
                     "severity": row[3] or "UNKNOWN",
                     "cvss_score": row[4] if row[4] is not None else 0.0,
+                    "match_type": row[5],
+                    "confidence": row[6],
+                    "kev": None if row[7] is None else bool(row[7]),
+                    "kev_date_added": row[8],
+                    "epss_score": row[9],
+                    "epss_percentile": row[10],
                 }
                 for row in rows
             ]

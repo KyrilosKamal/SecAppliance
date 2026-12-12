@@ -73,9 +73,10 @@ def test_records_without_versions_are_kept():
     assert _version_matches(record, "9.9.9")
 
 
-def test_matching_uses_only_first_two_components():
-    """1.18.1 and 1.18.10 share the compared prefix 1.18, so both match."""
-    assert _version_matches(cve_record(versions=("1.18.10",)), "1.18.1")
+def test_matching_no_longer_uses_first_two_components():
+    """Phase 3: exact versions compare exactly; 1.18.1 is not 1.18.10."""
+    assert not _version_matches(cve_record(versions=("1.18.10",)), "1.18.1")
+    assert _version_matches(cve_record(versions=("1.18.10",)), "1.18.10")
 
 
 # --------------------------------------------------------------------------

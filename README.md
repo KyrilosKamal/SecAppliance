@@ -368,17 +368,18 @@ SecAppliance uses two vulnerability data sources.
 
 ### Offline Signatures
 
-- A small set of version-specific banner signatures (7 entries) hardcoded in `core/vuln_lookup.py`.
+- A small set of banner signatures (7 entries) in the versioned data file `config/cve_signatures.json` (database version/date shown in every report).
+- Matching is by affected version range, so fixed versions do not match.
 - Always evaluated.
 - Available without an internet connection.
-- Newly published CVEs require manual updates to that list.
+- Newly published CVEs require manual updates to that file.
 - Separately, `config/signatures.json` holds the web/TLS finding rules (security headers, risky ports, SSL/TLS error texts) — it does not contain CVE signatures.
 
 ### Online CIRCL Lookup
 
 Online lookup against the CIRCL Vulnerability-Lookup API is enabled by default.
 
-Product and version strings parsed from service banners are sent to `vulnerability.circl.lu`.
+Product and version strings parsed from service banners are sent to `vulnerability.circl.lu`. Records are matched locally against their CPEs and affected version ranges; each finding is labelled with how it matched (`cpe`/`range`/`exact`, high confidence, or `product`-only, low confidence). Matched CVEs are enriched with CISA Known Exploited Vulnerabilities (KEV) status and FIRST EPSS scores (cached for 7 days; unknown stays "Unknown" when a source cannot be reached), and known-exploited findings sort first.
 
 If CIRCL cannot be reached:
 
@@ -491,7 +492,9 @@ SecAppliance/
 │   ├── tls_scanner.py           # TLS helpers, certificate analysis,
 │   │                            # protocol and cipher probes
 │   ├── online_cve.py            # CIRCL lookup, caching and outage detection
-│   ├── vuln_lookup.py           # Offline CVE signatures (7 entries) + matching
+│   ├── vuln_lookup.py           # Offline CVE signature DB + range matching
+│   ├── versioning.py            # Version parsing/comparison/ranges
+│   ├── enrichment.py            # CISA KEV + FIRST EPSS enrichment
 │   ├── remote_collector.py      # SSH/WinRM connection collector
 │   └── report_generator.py      # Findings, recommendations and HTML reports
 │
@@ -501,7 +504,7 @@ SecAppliance/
 ├── utils/                       # Logger, network utilities, scope,
 │                                # rate limiting
 │
-├── tests/                       # Offline pytest suite (567 tests)
+├── tests/                       # Offline pytest suite (610 tests)
 │
 ├── docs/
 │   ├── REVIEW_FIXES.md          # Engineering log
@@ -608,9 +611,9 @@ A `-p 1-1024` scan against a `/24` involves approximately 260,000 connection att
 
 ### 3. CVE Data Limitations
 
-- The offline CVE database is the 7-entry signature list in `core/vuln_lookup.py`.
+- The offline CVE database is the 7-entry signature file `config/cve_signatures.json`.
 - Newly published CVEs require manual updates.
-- Online matching is approximate. It compares the first two version components as text and does not evaluate version ranges.
+- Online matching evaluates CPEs and version ranges when records provide them; records without machine-readable versions are kept as low-confidence product-level matches and labelled as such. Banner matching cannot see distro backported fixes.
 - Online matching can produce missed or spurious matches.
 
 Treat online CVE matches as investigation leads, not definitive conclusions.
