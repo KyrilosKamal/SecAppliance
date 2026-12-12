@@ -17,6 +17,8 @@ SCOPE_KEYS = {
     "offline", "credentialed", "auth_type", "creds_all_hosts", "authorized",
     "web_ports", "ports_count", "allow_insecure_winrm_http",
     "accept_invalid_certs", "accept_unknown_hosts",
+    # SEC-02: pinned addresses a hostname target resolved to.
+    "resolved_addresses",
 }
 
 SCANS_V2 = """

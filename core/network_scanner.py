@@ -14,7 +14,7 @@ from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskPr
 
 from utils.logger import logger
 from utils.net_utils import map_tcp_state, classify_ip
-from utils.scope import is_excluded
+from utils.scope import filter_excluded_addresses, is_excluded
 from core.database import DatabaseManager
 from core.online_cve import (
     MAX_RESULTS,
@@ -32,6 +32,21 @@ DEFAULT_PORTS: Tuple[int, ...] = (
 
 #: Ports probed to decide whether a host is alive before it is scanned.
 DISCOVERY_PORTS: Tuple[int, ...] = (22, 80, 443, 445, 3389)
+
+
+def resolve_hostname_addresses(hostname: str) -> List[str]:
+    """Resolve a hostname to its A/AAAA addresses, deduplicated, in order.
+
+    Blocking; async callers use the event loop's getaddrinfo instead. Raises
+    OSError (socket.gaierror) when the name cannot be resolved.
+    """
+    infos = socket.getaddrinfo(hostname, None, proto=socket.IPPROTO_TCP)
+    addresses: List[str] = []
+    for _family, _type, _proto, _canon, sockaddr in infos:
+        address = str(sockaddr[0])
+        if address not in addresses:
+            addresses.append(address)
+    return addresses
 
 
 def is_multi_host(target: str) -> bool:
@@ -235,7 +250,9 @@ class NetworkScanner:
                  discovery_timeout: float = 2.0, dns_timeout: float = 2.0,
                  dns_concurrency: int = 16, creds_all_hosts: bool = False,
                  exclude: Optional[List[Any]] = None,
-                 rate_limiter: Optional[Any] = None):
+                 rate_limiter: Optional[Any] = None,
+                 resolver: Optional[Any] = None,
+                 resolved_targets: Optional[Dict[str, List[str]]] = None):
         """
         Initialize the network scanner.
 
@@ -262,6 +279,11 @@ class NetworkScanner:
             exclude: Networks whose addresses are never probed or stored.
             rate_limiter: Shared limiter for new connection attempts (None
                 disables pacing).
+            resolver: Async callable hostname -> [addresses], used once per
+                hostname target (SEC-02). None uses the loop's getaddrinfo.
+            resolved_targets: Hostname -> already-approved pinned addresses
+                (the CLI resolves early when exclusions/max-hosts apply, so
+                the same answer is used for validation and scanning).
         """
         self.db = db_manager
         self.max_concurrent = max_concurrent
@@ -280,6 +302,19 @@ class NetworkScanner:
         self.creds_all_hosts = creds_all_hosts
         self.exclude = list(exclude or [])
         self.rate_limiter = rate_limiter
+        self.resolver = resolver
+        # Hostname -> pinned approved addresses; IP -> original hostname.
+        self.resolved_hostnames: Dict[str, List[str]] = {
+            name: list(addresses)
+            for name, addresses in (resolved_targets or {}).items()
+        }
+        self._hostname_by_ip: Dict[str, str] = {
+            address: name
+            for name, addresses in self.resolved_hostnames.items()
+            for address in addresses
+        }
+        # Scope decisions worth stating in the report (SEC-02).
+        self.limitations: set = set()
         # Ports covered by the port scan, and whether credentials must be
         # restricted to hosts that actually expose the auth service.
         self.scanned_ports: set = set()
@@ -729,7 +764,8 @@ class NetworkScanner:
         return sorted(collected, key=lambda item: item[0])
 
     async def scan_host(self, ip: str, scan_id: int, ports: List[int] = None,
-                        alive: Optional[bool] = None) -> Optional[int]:
+                        alive: Optional[bool] = None,
+                        hostname: Optional[str] = None) -> Optional[int]:
         """
         Scan a single host for open ports and common services, and store results in the database.
 
@@ -766,8 +802,10 @@ class NetworkScanner:
         is_alive = alive if alive is not None else len(open_ports) > 0
 
         # Reverse DNS is best effort, bounded, and can never abort the host: the
-        # DB write below always runs.
-        hostname = await self.resolve_hostname(ip)
+        # DB write below always runs. A pinned hostname target keeps its
+        # original name instead of a reverse lookup (SEC-02).
+        if not hostname:
+            hostname = await self.resolve_hostname(ip)
 
         # Store host information in the database. The host row and all of its
         # ports go in as one transaction under DatabaseManager's write lock, so
@@ -795,8 +833,12 @@ class NetworkScanner:
 
         return host_id
 
+    #: Largest range scanned without --force: an IPv4 /16 worth of addresses,
+    #: applied by address count so IPv6 prefixes cannot slip past (SEC-03).
+    MAX_RANGE_ADDRESSES = 65536
+
     def _validate_target_sizes(self, targets: List[str]) -> None:
-        """Reject CIDR ranges larger than /16 unless force is enabled."""
+        """Reject ranges over 65,536 addresses (either family) unless forced."""
         if self.force:
             return
         for target in targets:
@@ -804,17 +846,86 @@ class NetworkScanner:
                 network = ipaddress.ip_network(target, strict=False)
             except ValueError:
                 continue
-            if network.prefixlen >= 16:
+            if network.num_addresses <= self.MAX_RANGE_ADDRESSES:
                 continue
-            total = network.num_addresses
-            if network.version == 4:
-                host_count = total - 2 if network.prefixlen <= 30 else total
-            else:
-                host_count = total - 1 if network.prefixlen <= 126 else total
             raise ValueError(
-                f"Target '{target}' is a /{network.prefixlen} range with {host_count} addresses, "
-                f"which exceeds the /16 limit. Pass --force to scan ranges larger than /16."
+                f"Target '{target}' is a /{network.prefixlen} range with an "
+                f"estimated {network.num_addresses} addresses, which exceeds "
+                f"the {self.MAX_RANGE_ADDRESSES}-address limit (an IPv4 /16). "
+                f"Pass --force to scan larger ranges."
             )
+
+    async def _resolve_once(self, hostname: str) -> List[str]:
+        """Resolve a hostname a single time (A + AAAA), deduplicated."""
+        if self.resolver is not None:
+            return list(await self.resolver(hostname))
+        loop = asyncio.get_running_loop()
+        infos = await loop.getaddrinfo(hostname, None, proto=socket.IPPROTO_TCP)
+        addresses: List[str] = []
+        for _family, _type, _proto, _canon, sockaddr in infos:
+            address = str(sockaddr[0])
+            if address not in addresses:
+                addresses.append(address)
+        return addresses
+
+    async def _pin_hostname_targets(self, targets: List[str]) -> List[str]:
+        """Replace hostname targets with pinned, exclusion-filtered addresses.
+
+        SEC-02: resolution happens exactly once, before any connection, so
+        exclusions apply to the resolved addresses and a later DNS change
+        cannot widen the scope mid-scan. Every connection then goes to a
+        pinned IP; the original hostname is kept for the host record.
+        """
+        pinned: List[str] = []
+        for target in targets:
+            try:
+                ipaddress.ip_network(target, strict=False)
+                pinned.append(target)
+                continue
+            except ValueError:
+                pass
+            hostname = target
+            if hostname in self.resolved_hostnames:
+                allowed = list(self.resolved_hostnames[hostname])
+                dropped: List[str] = []
+            else:
+                try:
+                    resolved = await self._resolve_once(hostname)
+                except Exception as exc:
+                    self.limitations.add(
+                        f"Hostname target '{hostname}' could not be resolved "
+                        f"({exc}); it was not scanned."
+                    )
+                    logger.warning(f"Could not resolve target {hostname}: {exc}")
+                    continue
+                allowed, dropped = filter_excluded_addresses(resolved, self.exclude)
+                if resolved and not allowed:
+                    raise ValueError(
+                        f"Target '{hostname}' resolves only to excluded "
+                        f"address(es): {', '.join(resolved)}."
+                    )
+                if not resolved:
+                    self.limitations.add(
+                        f"Hostname target '{hostname}' resolved to no "
+                        f"addresses; it was not scanned."
+                    )
+                    continue
+                self.resolved_hostnames[hostname] = allowed
+            for address in allowed:
+                self._hostname_by_ip[address] = hostname
+            note = (
+                f"Hostname target '{hostname}' resolved once to "
+                f"{', '.join(allowed)}; connections were pinned to those "
+                f"addresses."
+            )
+            if dropped:
+                note += (
+                    f" Excluded resolved address(es) were not contacted: "
+                    f"{', '.join(dropped)}."
+                )
+            self.limitations.add(note)
+            pinned.extend(allowed)
+        return pinned
 
     @staticmethod
     def _expands_to_multiple_hosts(targets: List[str]) -> bool:
@@ -868,6 +979,9 @@ class NetworkScanner:
                 return
             self.discovery_stats["alive"] += 1
             host_id = await self.scan_host(ip, scan_id, ports, alive=True)
+        elif ip in self._hostname_by_ip:
+            host_id = await self.scan_host(
+                ip, scan_id, ports, hostname=self._hostname_by_ip[ip])
         else:
             host_id = await self.scan_host(ip, scan_id, ports)
 
@@ -894,18 +1008,26 @@ class NetworkScanner:
 
         self._validate_target_sizes(targets)
 
+        # Hostnames are resolved once and pinned to approved addresses
+        # before anything connects (SEC-02).
+        pinned_targets = await self._pin_hostname_targets(targets)
+
         # Discovery is only meaningful for a range: a single address or hostname
         # is scanned exactly as before.
         use_discovery = self.discovery and self._expands_to_multiple_hosts(targets)
         self.discovery_stats = {"probed": 0, "alive": 0}
         # Credentials are only checked against the auth port for range scans; a
-        # single host keeps the previous behaviour.
+        # single host keeps the previous behaviour. A hostname resolving to
+        # several addresses counts as a range for this guard.
         self.scanned_ports = set(ports)
-        self.auth_port_guard = self._expands_to_multiple_hosts(targets)
+        self.auth_port_guard = (
+            self._expands_to_multiple_hosts(targets) or len(pinned_targets) > 1
+        )
 
         # Work items are generated lazily so large target ranges do not
         # exhaust memory.
-        work_items = self._iter_work_items(targets, scan_id, ports, credentials, use_discovery)
+        work_items = self._iter_work_items(
+            pinned_targets, scan_id, ports, credentials, use_discovery)
 
         # Run at most host_concurrency hosts at once, keeping the task set
         # bounded as work completes instead of waiting for a whole batch (which

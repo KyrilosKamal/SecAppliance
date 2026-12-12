@@ -1,11 +1,15 @@
 import aiohttp
 import asyncio
+import ipaddress
+import socket
 import ssl
 import json
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Set, Tuple
+from urllib.parse import urljoin, urlsplit
 
 from utils.logger import logger
+from utils.scope import is_excluded
 from core.database import DatabaseManager
 from core.online_cve import lookup_with_cache
 from core.tls_scanner import (
@@ -32,7 +36,10 @@ class WebScanner:
     #: Conventional HTTPS ports: assumed TLS without spending a probe handshake.
     KNOWN_TLS_PORTS = frozenset({443, 8443})
 
-    def __init__(self, db_manager: DatabaseManager, signatures_path: str = "config/signatures.json", timeout: int = 10, accept_invalid_certs: bool = False, tls_probe_timeout: float = 3.0, offline: bool = True, web_concurrency: int = 20, rate_limiter=None):
+    #: Maximum redirect hops followed, each scope-checked (SEC-01).
+    MAX_REDIRECTS = 5
+
+    def __init__(self, db_manager: DatabaseManager, signatures_path: str = "config/signatures.json", timeout: int = 10, accept_invalid_certs: bool = False, tls_probe_timeout: float = 3.0, offline: bool = True, web_concurrency: int = 20, rate_limiter=None, exclude=None, authorized_targets=None, resolver=None):
         """
         Initialize the web scanner.
 
@@ -48,6 +55,12 @@ class WebScanner:
                 the offline signature mapping only.
             web_concurrency: Maximum hosts web-scanned at the same time.
             rate_limiter: Shared limiter for new connection attempts.
+            exclude: Networks a redirect must never lead into (SEC-01).
+            authorized_targets: Original target strings (IP, CIDR or
+                hostname); a redirect may only leave the original host for a
+                destination inside this scope.
+            resolver: Async callable hostname -> [addresses] for checking
+                redirect destinations; None uses the loop's getaddrinfo.
         """
         self.db = db_manager
         self.timeout = aiohttp.ClientTimeout(total=timeout)
@@ -57,6 +70,19 @@ class WebScanner:
         self.offline = offline
         self.web_concurrency = max(1, web_concurrency)
         self.rate_limiter = rate_limiter
+        self.exclude = list(exclude or [])
+        self.resolver = resolver
+        # Redirect scope (SEC-01): authorized networks + hostnames.
+        self._authorized_networks = []
+        self._authorized_hostnames: Set[str] = set()
+        for target in authorized_targets or []:
+            try:
+                self._authorized_networks.append(
+                    ipaddress.ip_network(target, strict=False))
+            except ValueError:
+                self._authorized_hostnames.add(str(target).lower().rstrip("."))
+        # Ports the operator asked to web-scan; set by scan_targets.
+        self._authorized_ports: Set[int] = set()
         # Outbound CIRCL request counters shared with the report's provenance note.
         self.lookup_stats: Dict[str, int] = {"calls": 0, "errors": 0}
         self.session: Optional[aiohttp.ClientSession] = None
@@ -150,6 +176,134 @@ class WebScanner:
         self._tls_cache[key] = tls
         return tls
 
+    @staticmethod
+    def _url_host(host: str) -> str:
+        """Bracket IPv6 literals for URL construction."""
+        return f"[{host}]" if ":" in host and not host.startswith("[") else host
+
+    async def _resolve_for_scope(self, hostname: str) -> List[str]:
+        if self.resolver is not None:
+            return list(await self.resolver(hostname))
+        loop = asyncio.get_running_loop()
+        infos = await loop.getaddrinfo(hostname, None, proto=socket.IPPROTO_TCP)
+        addresses: List[str] = []
+        for _family, _type, _proto, _canon, sockaddr in infos:
+            address = str(sockaddr[0])
+            if address not in addresses:
+                addresses.append(address)
+        return addresses
+
+    def _in_authorized_scope(self, address: str) -> bool:
+        try:
+            parsed = ipaddress.ip_address(address)
+        except ValueError:
+            return False
+        return any(
+            parsed.version == network.version and parsed in network
+            for network in self._authorized_networks
+        )
+
+    async def _redirect_allowed(self, current_url: str, next_url: str,
+                                original_port: int) -> Tuple[bool, str]:
+        """Decide whether one redirect hop stays inside the authorized scope.
+
+        Policy (SEC-01): same host on the same port (or an http->https
+        upgrade to 443) is followed. Anything else — different host, or a
+        different port — is followed only when the destination address is
+        inside the authorized target scope, is not excluded, and the port
+        is one the operator asked to web-scan (or the original port).
+        Excluded destinations are never followed.
+        """
+        current = urlsplit(current_url)
+        nxt = urlsplit(next_url)
+        if nxt.scheme not in ("http", "https") or not nxt.hostname:
+            return False, "unsupported redirect scheme or missing host"
+        next_host = nxt.hostname.lower().rstrip(".")
+        current_host = (current.hostname or "").lower().rstrip(".")
+        next_port = nxt.port or (443 if nxt.scheme == "https" else 80)
+        current_port = current.port or (443 if current.scheme == "https" else 80)
+
+        # Resolve the destination once for the exclusion/scope checks.
+        try:
+            ipaddress.ip_address(next_host)
+            addresses = [next_host]
+        except ValueError:
+            if next_host == current_host or next_host in self._authorized_hostnames:
+                addresses = []
+            else:
+                try:
+                    addresses = await self._resolve_for_scope(next_host)
+                except Exception:
+                    return False, "redirect destination could not be resolved"
+                if not addresses:
+                    return False, "redirect destination could not be resolved"
+        if any(is_excluded(address, self.exclude) for address in addresses):
+            return False, "redirect destination is excluded"
+
+        if next_host == current_host and (
+                next_port == current_port
+                or (current.scheme == "http" and nxt.scheme == "https"
+                    and next_port == 443)):
+            return True, ""
+        if next_host in self._authorized_hostnames and (
+                next_port == original_port or next_port in self._authorized_ports):
+            return True, ""
+        if addresses and all(self._in_authorized_scope(a) for a in addresses) and (
+                next_port == original_port or next_port in self._authorized_ports):
+            return True, ""
+        return False, "redirect destination is outside the authorized scope"
+
+    async def _fetch_headers(self, url: str, ssl_context, original_port: int):
+        """GET ``url`` following only scope-approved redirects (SEC-01).
+
+        Returns (headers, final_url). A rejected hop stops at the redirect
+        response itself — its headers came from the authorized host — and is
+        recorded as a scan limitation. Raises SSLCertVerificationError so
+        the caller can retry the whole chain without verification, exactly
+        as before.
+        """
+        visited = {url}
+        current_url = url
+        for _hop in range(self.MAX_REDIRECTS + 1):
+            if self.rate_limiter is not None:
+                await self.rate_limiter.acquire()
+            async with self.session.get(
+                    current_url, ssl=ssl_context, allow_redirects=False) as response:
+                headers = response.headers
+                status = response.status
+                location = headers.get("Location")
+            if status not in (301, 302, 303, 307, 308) or not location:
+                if current_url != url:
+                    self._record_limitations([
+                        f"Headers for {url} were obtained after a redirect "
+                        f"to {current_url}; findings are attributed to the "
+                        f"final URL."
+                    ], log=False)
+                return headers, current_url
+            next_url = urljoin(current_url, location)
+            if next_url in visited:
+                self._record_limitations([
+                    f"Redirect loop at {current_url} -> {next_url} was not "
+                    f"followed further; headers are from the redirect response."
+                ])
+                return headers, current_url
+            allowed, reason = await self._redirect_allowed(
+                current_url, next_url, original_port)
+            if not allowed:
+                self._record_limitations([
+                    f"Redirect from {current_url} to {next_url} was not "
+                    f"followed ({reason}); headers are from the redirect "
+                    f"response of the authorized host."
+                ])
+                return headers, current_url
+            visited.add(next_url)
+            current_url = next_url
+        self._record_limitations([
+            f"Redirect chain from {url} exceeded {self.MAX_REDIRECTS} hops "
+            f"and was not followed further."
+        ])
+        return headers, current_url
+
     async def check_headers(self, host: str, port: int, is_https: bool) -> Tuple[List[Dict[str, str]], Optional[str]]:
         """
         Check HTTP headers for missing security controls.
@@ -166,9 +320,10 @@ class WebScanner:
             raise RuntimeError("WebScanner must be used as an async context manager.")
 
         scheme = "https" if is_https else "http"
-        url = f"{scheme}://{host}:{port}"
+        url = f"{scheme}://{self._url_host(host)}:{port}"
         findings = []
         server_header: Optional[str] = None
+        final_url = url
 
         ssl_context = None
         if is_https:
@@ -176,20 +331,16 @@ class WebScanner:
 
         try:
             try:
-                if self.rate_limiter is not None:
-                    await self.rate_limiter.acquire()
-                async with self.session.get(url, ssl=ssl_context, allow_redirects=True) as response:
-                    headers = response.headers
+                headers, final_url = await self._fetch_headers(
+                    url, ssl_context, port)
             except ssl.SSLCertVerificationError as cert_err:
                 # Certificate validation failed. Retry without verification so we can
                 # still report the security headers; the certificate issue itself is
                 # reported separately by check_ssl.
                 logger.warning(f"Certificate verification failed for {url} ({cert_err}). Retrying without verification.")
                 insecure_context = self._get_ssl_context(verify=False)
-                if self.rate_limiter is not None:
-                    await self.rate_limiter.acquire()
-                async with self.session.get(url, ssl=insecure_context, allow_redirects=True) as response:
-                    headers = response.headers
+                headers, final_url = await self._fetch_headers(
+                    url, insecure_context, port)
 
             # Kept alongside the findings: the banner is CIRCL lookup input even
             # when the Server header itself is not a finding.
@@ -224,7 +375,9 @@ class WebScanner:
                         "severity": header_info["severity"],
                         "description": header_info["description"],
                         "remediation": header_info["remediation"],
-                        "url": url
+                        # Attributed to the URL that actually served the
+                        # headers, after any approved redirect (SEC-01).
+                        "url": final_url
                     })
         except asyncio.TimeoutError:
             logger.warning(f"Timeout while checking headers for {url}")
@@ -606,6 +759,7 @@ class WebScanner:
             raise RuntimeError("WebScanner must be used as an async context manager.")
 
         covered = set() if scanned_ports is None else set(scanned_ports)
+        self._authorized_ports = set(ports)
 
         hosts = await self.db.get_hosts(scan_id)
         if not hosts:
@@ -618,13 +772,19 @@ class WebScanner:
         semaphore = asyncio.Semaphore(self.web_concurrency)
 
         async def scan_one(host_row: Dict[str, Any]) -> None:
-            if not host_row["is_alive"]:
-                return
             open_ports = open_ports_by_host.get(host_row["id"], set())
             candidates = [
                 port for port in ports
                 if port in open_ports or port not in covered
             ]
+            if not host_row["is_alive"]:
+                # NET-02: "not alive" only means the selected port scan found
+                # nothing open (single target / --no-discovery). Web ports
+                # that scan never covered must still be assessed; ports it
+                # did cover and found closed stay skipped.
+                candidates = [port for port in candidates if port not in covered]
+                if not candidates:
+                    return
             if not candidates:
                 logger.debug(
                     f"Host {host_row['ip_address']} has no open or uncovered web ports; skipping"
