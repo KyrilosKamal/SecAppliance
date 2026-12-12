@@ -2,7 +2,7 @@
 
 **Asynchronous Network Security Scanner for Authorized Vulnerability Assessment**
 
-🌐 **Website:** https://kyriloskamal.github.io/SecAppliance/ *(live once GitHub Pages is enabled for this repo)*
+🌐 **Website:** https://kyriloskamal.github.io/SecAppliance/
 
 [![Python Version](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
