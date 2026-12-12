@@ -229,7 +229,7 @@ async def is_local(target: str) -> bool:
 class NetworkScanner:
     def __init__(self, db_manager: DatabaseManager, max_concurrent: int = 200, timeout: float = 3.0, verbose: bool = False,
                  accept_unknown_hosts: bool = False, accept_invalid_certs: bool = False, force: bool = False,
-                 allow_insecure_winrm_http: bool = False, offline: bool = False,
+                 allow_insecure_winrm_http: bool = False, offline: bool = True,
                  per_host_workers: int = 100, host_concurrency: int = 16,
                  discovery: bool = True, discovery_ports: Tuple[int, ...] = DISCOVERY_PORTS,
                  discovery_timeout: float = 2.0, dns_timeout: float = 2.0,

@@ -431,7 +431,7 @@ class DatabaseManager:
             logger.info(f"Applied schema migration {version} ({name})")
         return current
 
-    async def create_scan(self, target_range: str, cve_mode: str = "online",
+    async def create_scan(self, target_range: str, cve_mode: str = "offline",
                           operator: Optional[str] = None,
                           scope: Optional[Dict[str, Any]] = None) -> int:
         """
@@ -439,7 +439,7 @@ class DatabaseManager:
 
         Args:
             target_range: The target IP range (e.g., '192.168.1.0/24').
-            cve_mode: Requested CVE source, 'online' (default) or 'offline'.
+            cve_mode: Requested CVE source, 'offline' (default since v3.0.0) or 'online' (explicit --online).
 
         Returns:
             The ID of the newly created scan.
@@ -475,8 +475,8 @@ class DatabaseManager:
                                    disabled: bool = False) -> str:
         """Record how the online CVE layer behaved during a scan.
 
-        The online layer is the default source; the offline signatures are the
-        guaranteed fallback. This records which of the two actually produced the
+        Online lookups are opt-in (--online, v3.0.0); the offline signatures
+        are the default and guaranteed fallback. This records which of the two actually produced the
         report's data so the report can say so.
 
         Args:
@@ -636,7 +636,7 @@ class DatabaseManager:
                     "status": row[2],
                     "start_time": row[3],
                     "end_time": row[4],
-                    "cve_mode": row[5] or "online",
+                    "cve_mode": row[5] or "offline",
                     "online_status": row[6],
                     "hosts_probed": row[7],
                     "operator": row[8],
