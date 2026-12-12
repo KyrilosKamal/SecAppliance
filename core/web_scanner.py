@@ -32,7 +32,7 @@ class WebScanner:
     #: Conventional HTTPS ports: assumed TLS without spending a probe handshake.
     KNOWN_TLS_PORTS = frozenset({443, 8443})
 
-    def __init__(self, db_manager: DatabaseManager, signatures_path: str = "config/signatures.json", timeout: int = 10, accept_invalid_certs: bool = False, tls_probe_timeout: float = 3.0, offline: bool = False, web_concurrency: int = 20, rate_limiter=None):
+    def __init__(self, db_manager: DatabaseManager, signatures_path: str = "config/signatures.json", timeout: int = 10, accept_invalid_certs: bool = False, tls_probe_timeout: float = 3.0, offline: bool = True, web_concurrency: int = 20, rate_limiter=None):
         """
         Initialize the web scanner.
 

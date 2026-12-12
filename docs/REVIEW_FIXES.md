@@ -1004,3 +1004,28 @@ Verified locally: ruff/mypy/pyflakes clean, pip-audit "No known
 vulnerabilities found", 640 tests passing with coverage gate reached,
 YAML parsed. Windows/macOS jobs and the pip-audit network call are
 CI-only until the first run on GitHub.
+
+## Phase 6 — Online opt-in + v3.0.0 release prep (2026-12-12)
+
+Problem: online CVE lookup was on by default, so banner/version strings
+left the machine unless the operator remembered `--offline` — the wrong
+default for a security tool, and the last item in the 9/10 upgrade plan.
+
+Fix: `--online` opt-in (`resolve_online_enabled`); default and explicit
+`--offline` both run fully offline (scanners, DB `create_scan` default
+and report fallback all flipped to offline), `--online --offline` is
+rejected before any filesystem/scan work, reports record `cve_mode` and
+a Scan Limitations note that online CVE/KEV/EPSS were not queried.
+Warning when the password comes from `SECAPPLIANCE_PASSWORD`. Version
+3.0.0, CHANGELOG Breaking section with migration note, README privacy
+sections rewritten, sample report/screenshot regenerated from a default
+(offline) loopback scan in an isolated network namespace (clean
+active-traffic section), `docs/release-notes-v3.0.0.md` drafted.
+
+Verified: 6 new tests written first (collection failure before
+implementation) covering the flag matrix, default/--offline zero-online
+(scanner kwargs, DB mode, limitations note, JSON mode), --online
+enabling, and conflict rejection with no data dir created; two existing
+tests updated for the intentional default change. 646 tests passing,
+ruff/mypy/pyflakes clean, smoke + --tls pass, E2E default loopback scan
+found CVE-2016-6210 offline with `cve_mode: offline` in JSON.

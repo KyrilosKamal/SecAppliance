@@ -24,7 +24,7 @@ from core.report_generator import HTMLReportGenerator, findings_at_or_above
 from utils.logger import attach_file_handler, logger
 
 #: Single source of truth for the release version (also printed by --version).
-__version__ = "2.6.0"
+__version__ = "3.0.0"
 
 
 class AuthType(str, Enum):
@@ -219,9 +219,27 @@ def parse_fail_on(value: Optional[str]) -> Optional[str]:
     )
 
 
-async def _store_limitations(db, scan_id, web_scanner) -> None:
+def resolve_online_enabled(*, online: bool, offline: bool) -> bool:
+    """Resolve the CVE mode: online enrichment is opt-in since v3.0.0.
+
+    Default and explicit --offline both mean zero external CVE calls
+    (no CIRCL, no KEV, no EPSS); only --online enables them.
+
+    Raises:
+        ValueError: If --online and --offline are combined.
+    """
+    if online and offline:
+        raise ValueError(
+            "--online and --offline cannot be combined: pass --online to "
+            "enable online CVE/KEV/EPSS lookups, or neither (the default) "
+            "for a fully offline scan"
+        )
+    return bool(online)
+
+
+async def _store_limitations(db, scan_id, web_scanner, extra_notes=()) -> None:
     """Persist the checks the web scan could not run (never raises)."""
-    notes = sorted(getattr(web_scanner, "limitations", None) or [])
+    notes = sorted(set(getattr(web_scanner, "limitations", None) or []) | set(extra_notes))
     try:
         await db.record_scan_notes(scan_id, notes)
     except Exception as exc:  # reporting aid only; must not mask the scan result
@@ -272,8 +290,11 @@ def scan(
     allow_insecure_winrm_http: bool = typer.Option(
         False, "--allow-insecure-winrm-http", help="Allow WinRM over plaintext HTTP on port 5985 (NTLM credentials are sent unencrypted). WinRM uses HTTPS on port 5986 by default."
     ),
+    online: bool = typer.Option(
+        False, "--online", help="Enable online CVE lookups (CIRCL) and KEV/EPSS enrichment. Banner/version strings leave the machine. Off by default since v3.0.0: a default scan makes zero external calls."
+    ),
     offline: bool = typer.Option(
-        False, "--offline", help="Disable online CVE lookups (no banner data leaves the machine) and rely solely on the local signature database."
+        False, "--offline", help="Explicit offline mode (the default since v3.0.0): no online CVE lookups, local signature database only. Cannot be combined with --online."
     ),
     no_discovery: bool = typer.Option(
         False, "--no-discovery", help="Store every address in the target range, even ones that do not answer. Restores the previous behaviour."
@@ -324,9 +345,12 @@ def scan(
     try:
         report_formats = parse_output_format(output_format)
         fail_on_severity = parse_fail_on(fail_on)
+        online_enabled = resolve_online_enabled(online=online, offline=offline)
     except ValueError as exc:
         console.print(f"[red]Error: {exc}[/red]")
         raise typer.Exit(code=1) from None
+    # Effective mode for every downstream consumer: offline unless --online.
+    offline = not online_enabled
 
     # Parse web ports. parse_ports prints a specific message and raises
     # typer.Exit itself, so this must not be wrapped: catching it here printed a
@@ -430,6 +454,12 @@ def scan(
         }
     elif username:
         resolved_password = os.environ.get("SECAPPLIANCE_PASSWORD")
+        if resolved_password:
+            console.print(
+                "[yellow]Warning: password taken from SECAPPLIANCE_PASSWORD, "
+                "which is visible in the process environment. Prefer the "
+                "no-echo prompt (unset the variable) where possible.[/yellow]"
+            )
         if not resolved_password:
             try:
                 resolved_password = typer.prompt(f"Password for {username}@{target}", hide_input=True)
@@ -499,7 +529,9 @@ def scan(
             )
             console.print(f"[green]Scan started with ID: {scan_id}[/green]")
             if offline:
-                console.print("[cyan]Offline mode: CIRCL lookups disabled, using local signatures only.[/cyan]")
+                console.print("[cyan]Offline mode (default): no external calls; local signatures only. Pass --online for CIRCL/KEV/EPSS enrichment.[/cyan]")
+            else:
+                console.print("[yellow]Online mode: banner/version strings will be sent to CIRCL, CISA KEV and FIRST EPSS.[/yellow]")
 
             # Network scan and connection collection
             console.print("[cyan]Starting network scan and connection collection...[/cyan]")
@@ -535,7 +567,14 @@ def scan(
                 finally:
                     # Recorded even when the scan fails part-way, so the report
                     # never implies a skipped check passed.
-                    await _store_limitations(db, scan_id, web_scanner)
+                    await _store_limitations(
+                        db, scan_id, web_scanner,
+                        extra_notes=(
+                            "Online CVE/KEV/EPSS sources were not queried "
+                            "(offline default); pass --online to enable them. "
+                            "Absence of online findings is not a clean result.",
+                        ) if offline else (),
+                    )
 
             # Mark the scan complete before generating the report so the recorded
             # duration reflects the actual scan time.

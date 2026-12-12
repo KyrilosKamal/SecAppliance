@@ -1,4 +1,4 @@
-"""Online-by-default / offline-fallback behaviour of the CVE layer.
+"""Offline-by-default (v3.0.0) / online opt-in behaviour of the CVE layer.
 
 Covers the `--offline` switch, the request counters that distinguish "no
 matches" from "online layer down", and the provenance note in the report.
@@ -19,7 +19,7 @@ from tests.helpers import FakeCacheDB, FakeSession, cve_record, open_db, run
 # --------------------------------------------------------------------------
 # schema / request-mode
 # --------------------------------------------------------------------------
-def test_new_scan_defaults_to_online_mode(workdir):
+def test_new_scan_defaults_to_offline_mode(workdir):
     async def scenario():
         db = await open_db(workdir / "m1.db")
         try:
@@ -29,7 +29,7 @@ def test_new_scan_defaults_to_online_mode(workdir):
             await db.close()
 
     scan = run(scenario())
-    assert scan["cve_mode"] == "online"
+    assert scan["cve_mode"] == "offline"
     assert scan["online_status"] is None
 
 
@@ -178,7 +178,7 @@ def test_network_scanner_online_stores_findings(workdir, monkeypatch):
         try:
             scan_id = await db.create_scan("10.0.0.1")
             host_id = await db.add_host_with_ports(scan_id, "10.0.0.1", True, "h", [])
-            scanner = NetworkScanner(db)
+            scanner = NetworkScanner(db, offline=False)  # explicit --online
             await scanner._enrich_online_cves(
                 host_id, [(22, "tcp", "SSH-2.0-OpenSSH_7.2p2", {})]
             )

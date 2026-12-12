@@ -357,11 +357,14 @@ def test_cli_records_notes_even_when_the_web_scan_fails(monkeypatch, workdir):
     assert "TLS 1.2 not confirmed" in _scan_notes(db_path)
 
 
-def test_cli_without_limitations_stores_null(monkeypatch, workdir):
+def test_cli_default_records_online_not_queried(monkeypatch, workdir):
+    """v3.0.0: a default (offline) scan always records that online
+    CVE/KEV/EPSS sources were not queried, even with no other limitation."""
     _fake_scanners(monkeypatch, set())
     result, db_path = _cli(monkeypatch, workdir)
     assert result.exit_code == 0
-    assert _scan_notes(db_path) is None
+    notes = _scan_notes(db_path)
+    assert notes is not None and "--online" in notes
 
 
 # 8. legacy report -----------------------------------------------------------

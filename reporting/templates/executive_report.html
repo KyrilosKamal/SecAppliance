@@ -242,7 +242,7 @@
             <p class="no-traffic-text">Online CVE matches are shown for context and are not included in the risk score or vulnerability totals.</p>
             {% if cve_mode == 'offline' or online_status == 'disabled' %}
             <div class="no-traffic-container">
-                <p class="no-traffic-text"><strong>Offline mode.</strong> Online lookups were disabled for this scan, so no banner data left the machine. Findings above come from the local signature database only.</p>
+                <p class="no-traffic-text"><strong>Offline mode.</strong> Online CVE/KEV/EPSS sources were not queried for this scan (the v3.0.0 default), so no banner data left the machine. Findings above come from the local signature database only; absence of online findings is not a clean result. Pass --online to enable enrichment.</p>
             </div>
             {% elif online_status == 'unavailable' %}
             <div class="no-traffic-container">

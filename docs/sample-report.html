@@ -870,7 +870,7 @@ html, body {
                     <tbody>
                         
                         <tr>
-                            <td>34157</td>
+                            <td>33535</td>
                             <td>TCP</td>
                             <td>unknown</td>
                             <td>Open</td>
@@ -878,7 +878,7 @@ html, body {
                         </tr>
                         
                         <tr>
-                            <td>41003</td>
+                            <td>36635</td>
                             <td>TCP</td>
                             <td>SSH</td>
                             <td>Open</td>
@@ -910,7 +910,7 @@ html, body {
                         <p><strong>Affected targets (1):</strong></p>
                         <ul class="target-list">
                             
-                            <li>127.0.0.1:34157</li>
+                            <li>127.0.0.1:33535</li>
                             
                             
                         </ul>
@@ -925,12 +925,12 @@ html, body {
                         </div>
                     </div>
                     <div class="finding-body">
-                        <p>OpenSSH 7.2p2 is susceptible to user enumeration vulnerabilities.</p>
+                        <p>OpenSSH before 7.3 is susceptible to user enumeration vulnerabilities.</p>
                         <p><strong>Remediation:</strong> Update to OpenSSH 7.3 or later.</p>
                         <p><strong>Affected targets (1):</strong></p>
                         <ul class="target-list">
                             
-                            <li>127.0.0.1:41003</li>
+                            <li>127.0.0.1:36635</li>
                             
                             
                         </ul>
@@ -950,7 +950,7 @@ html, body {
                         <p><strong>Affected targets (1):</strong></p>
                         <ul class="target-list">
                             
-                            <li>127.0.0.1:34157</li>
+                            <li>127.0.0.1:33535</li>
                             
                             
                         </ul>
@@ -966,6 +966,9 @@ html, body {
         <!-- CVE Findings -->
         <section class="cve-details">
             <h2 class="section-title">Discovered Vulnerabilities & CVE Mapping</h2>
+            
+            <p class="no-traffic-text">Offline signature database version 2026.12.12 (2026-12-12, 7 signatures). Matches are version-range based; banner matching cannot see distro backported fixes.</p>
+            
             
             <div class="traffic-container">
                 <table class="traffic-table">
@@ -1002,7 +1005,7 @@ html, body {
             <p class="no-traffic-text">Online CVE matches are shown for context and are not included in the risk score or vulnerability totals.</p>
             
             <div class="no-traffic-container">
-                <p class="no-traffic-text"><strong>Offline mode.</strong> Online lookups were disabled for this scan, so no banner data left the machine. Findings above come from the local signature database only.</p>
+                <p class="no-traffic-text"><strong>Offline mode.</strong> Online CVE/KEV/EPSS sources were not queried for this scan (the v3.0.0 default), so no banner data left the machine. Findings above come from the local signature database only; absence of online findings is not a clean result. Pass --online to enable enrichment.</p>
             </div>
             
             
@@ -1020,10 +1023,10 @@ html, body {
                 <div class="finding-card">
                     <!-- Header Bar per Finding -->
                     <div class="finding-header">
-                        <h3 class="finding-title">SSL Certificate Expired on Port 34157/HTTPS</h3>
+                        <h3 class="finding-title">SSL Certificate Expired on Port 33535/HTTPS</h3>
                         <div class="finding-meta">
                             <span class="severity-tag high">High</span>
-                            <span class="finding-target">127.0.0.1:34157/HTTPS</span>
+                            <span class="finding-target">127.0.0.1:33535/HTTPS</span>
                         </div>
                     </div>
                     <div class="finding-body">
@@ -1063,10 +1066,10 @@ html, body {
                 <div class="finding-card">
                     <!-- Header Bar per Finding -->
                     <div class="finding-header">
-                        <h3 class="finding-title">Self-Signed SSL Certificate on Port 34157/HTTPS</h3>
+                        <h3 class="finding-title">Self-Signed SSL Certificate on Port 33535/HTTPS</h3>
                         <div class="finding-meta">
                             <span class="severity-tag medium">Medium</span>
-                            <span class="finding-target">127.0.0.1:34157/HTTPS</span>
+                            <span class="finding-target">127.0.0.1:33535/HTTPS</span>
                         </div>
                     </div>
                     <div class="finding-body">
@@ -1122,6 +1125,8 @@ html, body {
                 
                 <li>Cipher group RC4 is not testable on this machine.</li>
                 
+                <li>Online CVE/KEV/EPSS sources were not queried (offline default); pass --online to enable them. Absence of online findings is not a clean result.</li>
+                
                 <li>SSLv3 and TLS 1.3 cipher suites are not tested.</li>
                 
             </ul>
@@ -1150,23 +1155,8 @@ html, body {
                         
                         <tr>
                             <td>127.0.0.1</td>
-                            <td>127.0.0.1:41003</td>
-                            <td>N/A</td>
-                            <td>
-                                <span class="classification-n-a">
-                                    N/A
-                                </span>
-                            </td>
-                            <td>17988</td>
-                            <td>python</td>
-                            <td>LISTEN</td>
-                            <td>2026-12-12T17:04:44.679028+00:00</td>
-                        </tr>
-                        
-                        <tr>
-                            <td>127.0.0.1</td>
-                            <td>127.0.0.1:41003</td>
-                            <td>127.0.0.1:46972</td>
+                            <td>127.0.0.1:36635</td>
+                            <td>127.0.0.1:33712</td>
                             <td>
                                 <span class="classification-lan">
                                     LAN
@@ -1175,22 +1165,37 @@ html, body {
                             <td>N/A</td>
                             <td>Unknown</td>
                             <td>TIME_WAIT</td>
-                            <td>2026-12-12T17:04:44.679028+00:00</td>
+                            <td>2026-12-12T18:05:36.388364+00:00</td>
                         </tr>
                         
                         <tr>
                             <td>127.0.0.1</td>
-                            <td>127.0.0.1:34157</td>
+                            <td>127.0.0.1:33535</td>
                             <td>N/A</td>
                             <td>
                                 <span class="classification-n-a">
                                     N/A
                                 </span>
                             </td>
-                            <td>17988</td>
+                            <td>30269</td>
                             <td>python</td>
                             <td>LISTEN</td>
-                            <td>2026-12-12T17:04:44.679028+00:00</td>
+                            <td>2026-12-12T18:05:36.388364+00:00</td>
+                        </tr>
+                        
+                        <tr>
+                            <td>127.0.0.1</td>
+                            <td>127.0.0.1:36635</td>
+                            <td>N/A</td>
+                            <td>
+                                <span class="classification-n-a">
+                                    N/A
+                                </span>
+                            </td>
+                            <td>30269</td>
+                            <td>python</td>
+                            <td>LISTEN</td>
+                            <td>2026-12-12T18:05:36.388364+00:00</td>
                         </tr>
                         
                     </tbody>
@@ -1215,7 +1220,7 @@ html, body {
             <div class="footer-content">
                 <span class="footer-left">CONFIDENTIAL - SECAPPLIANCE SECURITY ASSESSMENT</span>
                 <span class="footer-center">Page <span class="page-number"></span> of <span class="total-pages"></span></span>
-                <span class="footer-right">Scan ID: 1 | Generated: 2026-12-12 17:04:44</span>
+                <span class="footer-right">Scan ID: 1 | Generated: 2026-12-12 18:05:36</span>
             </div>
         </footer>
     </div>

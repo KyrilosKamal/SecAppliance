@@ -5,7 +5,25 @@ All notable changes to SecAppliance are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Engineering detail (problem, fix and
 how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md).
 
-## [Unreleased]
+## [3.0.0] - 2026-12-12
+
+Stable production release: packaging, JSON/SARIF output, detection depth,
+credentialed/CI hardening, and a privacy-first default.
+
+### Breaking
+- **Online CVE lookup is now opt-in.** A default scan makes **zero
+  external calls** — no CIRCL, no CISA KEV, no FIRST EPSS — and uses only
+  the local signature database. Pass `--online` to enable online
+  enrichment (banner/version strings then leave the machine).
+  **Migration:** scripts that relied on the old online-by-default
+  behaviour must add `--online`. `--offline` still works as an explicit
+  offline switch; combining `--online` and `--offline` is an error.
+  Reports record the mode and state in Scan Limitations when online
+  sources were not queried, so absence of online findings is never read
+  as a clean result.
+- A warning is printed when the credential password comes from
+  `SECAPPLIANCE_PASSWORD` (visible in the process environment); the
+  no-echo prompt is preferred.
 
 ### Added
 - **CI and supply-chain hardening (Phase 5).** New `quality` CI job:
@@ -42,7 +60,7 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
   Exim, Postfix, Samba and MySQL alongside OpenSSH/Apache/nginx.
   Matched online CVEs are enriched with CISA KEV status and FIRST EPSS
   scores (7-day cache, fail-open to "Unknown", known-exploited first;
-  database migration 5). `--offline` still makes zero network calls.
+  database migration 5). Default and `--offline` scans make zero network calls (see Breaking).
 - **JSON and SARIF report formats** (`--format html|json|sarif|all`,
   default `html`, unchanged): all formats are built from the same findings
   list as the HTML report, so totals, breakdown and risk score always

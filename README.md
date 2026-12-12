@@ -63,8 +63,8 @@ Checks that could not run are listed in the report's **Scan Limitations** sectio
 
 ### Vulnerability Detection
 - Bundled offline vulnerability signatures are always evaluated.
-- Optional live CVE lookup through the CIRCL Vulnerability-Lookup API.
-- `--offline` disables online lookups and uses the local signature database only.
+- **Privacy-first default (v3.0.0): a default scan makes zero external calls.**
+- Optional live CVE lookup (CIRCL) with KEV/EPSS enrichment, only with `--online`.
 
 ### Credentialed Auditing
 - SSH and WinRM collection of active connections.
@@ -226,7 +226,8 @@ From a source checkout without installing, `python main.py [OPTIONS]` is equival
 | `--accept-invalid-certs` | bool | Skip TLS validation for WinRM/web checks (insecure) | False |
 | `--allow-insecure-winrm-http` | bool | Allow WinRM over plaintext HTTP 5985 (insecure) | False |
 | `--force` | bool | Allow scanning CIDR ranges larger than `/16` | False |
-| `--offline` | bool | Disable online CVE lookups; use local signatures only | False |
+| `--online` | bool | Enable online CVE (CIRCL) + KEV/EPSS lookups; banner/version strings leave the machine | False |
+| `--offline` | bool | Explicit offline mode (the default); local signatures only. Cannot combine with `--online` | False |
 | `--no-discovery` | bool | Store every address in the range, even those that do not respond | False |
 | `--discovery-timeout` | float | Seconds to wait for a host to respond during discovery (must be > 0) | `2.0` |
 | `--exclude` | str | Address or CIDR to exclude (repeatable) | None |
@@ -378,7 +379,7 @@ SecAppliance uses two vulnerability data sources.
 
 ### Online CIRCL Lookup
 
-Online lookup against the CIRCL Vulnerability-Lookup API is enabled by default.
+Online lookup is **opt-in since v3.0.0**: it runs only when you pass `--online`. A default scan makes zero external calls and uses the local signature database only.
 
 Product and version strings parsed from service banners are sent to `vulnerability.circl.lu`. Records are matched locally against their CPEs and affected version ranges; each finding is labelled with how it matched (`cpe`/`range`/`exact`, high confidence, or `product`-only, low confidence). Matched CVEs are enriched with CISA Known Exploited Vulnerabilities (KEV) status and FIRST EPSS scores (cached for 7 days; unknown stays "Unknown" when a source cannot be reached), and known-exploited findings sort first.
 
@@ -388,9 +389,9 @@ If CIRCL cannot be reached:
 - Offline signatures are still evaluated.
 - The report states that the online layer was unavailable and offline signatures were used.
 
-Use `--offline` to disable online requests entirely.
+`--offline` remains as an explicit offline switch (same as the default); combining it with `--online` is an error.
 
-In offline mode, nothing about your targets is sent to the online CVE service.
+In offline mode, nothing about your targets is sent anywhere, and the report's Scan Limitations section states that online sources were not queried.
 
 ---
 
@@ -505,7 +506,7 @@ SecAppliance/
 ├── utils/                       # Logger, network utilities, scope,
 │                                # rate limiting
 │
-├── tests/                       # Offline pytest suite (640 tests)
+├── tests/                       # Offline pytest suite (646 tests)
 │
 ├── docs/
 │   ├── REVIEW_FIXES.md          # Engineering log
@@ -541,7 +542,7 @@ pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest -q
 ```
 
-The test suite contains 567 tests and runs offline without requiring a live network.
+The test suite contains 646 tests and runs offline without requiring a live network.
 
 ### Smoke Tests
 
@@ -571,14 +572,9 @@ For development guidelines and verification details, see:
 
 See [CHANGELOG.md](CHANGELOG.md) for the complete release history.
 
-**Latest documented release: 2.6.0**
+**Latest documented release: 3.0.0**
 
-Version 2.6.0 includes TLS hardening:
-
-- Certificate analysis.
-- Protocol and cipher checks.
-- Scan limitations reporting.
-- `SECAPPLIANCE_DATA_DIR` support.
+Version 3.0.0 is the stable production release. **Breaking:** online CVE lookup is opt-in (`--online`); a default scan makes zero external calls. It also adds installable packaging with a `secappliance` command, JSON/SARIF reports with `--fail-on` CI gating, version-range/CPE detection with KEV/EPSS enrichment, SSH key auth, and a hardened CI matrix (Linux/Windows/macOS + lint/mypy/pip-audit/coverage).
 
 ---
 
@@ -670,7 +666,7 @@ It does not replace a real scan of a lab target. Use `docs/smoke_test.py` and yo
 
 Before running SecAppliance, understand the following behaviors:
 
-- **Online CVE lookup is enabled by default.** Product/version strings parsed from banners are sent to `vulnerability.circl.lu` unless `--offline` is specified.
+- **Online CVE lookup is opt-in (`--online`, since v3.0.0).** Only then are product/version strings parsed from banners sent to `vulnerability.circl.lu`, CISA KEV and FIRST EPSS. A default scan sends nothing externally.
 - **Reports contain metadata.** The operator name, scan scope, and discovered hosts are included. Treat generated reports as confidential.
 - **Database migrations create backups.** Existing databases are migrated and backed up the first time a newer version opens them. Backups use the `<name>.bak-v<N>` naming format and are stored next to the database.
 - **Risk scores can change between versions.** Totals and risk scores may differ as new checks add findings.
