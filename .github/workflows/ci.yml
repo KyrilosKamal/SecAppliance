@@ -44,8 +44,7 @@ jobs:
 
       - name: Compile check
         run: |
-          python -m py_compile main.py core/*.py utils/*.py
-          python -m py_compile tests/*.py
+          python -m compileall -q main.py core utils tests
 
       - name: Run test suite
         run: |
