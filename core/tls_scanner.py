@@ -12,6 +12,8 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 
 from cryptography import x509
+
+from utils.net_utils import format_target
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, rsa
 from cryptography.x509.oid import ExtensionOID, NameOID
@@ -687,7 +689,7 @@ def scan_limitations(host, port, protocol_result, cipher_result) -> list:
     notes = []
     protocol_result = protocol_result or {}
     cipher_result = cipher_result or {}
-    where = f"{host}:{port}"
+    where = f"{format_target(host, port)}"
 
     if protocol_result and not protocol_result.get("baseline_ok"):
         notes.append(

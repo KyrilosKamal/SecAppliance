@@ -1225,3 +1225,32 @@ Phase A/B integration tests still pass. Suite 735 -> 774.
   `informational: true` and a severity label stating the version was
   not confirmed, in HTML and JSON. Gate/SARIF exclusion (CVE-01)
   unchanged.
+
+## Phase D — polish (branch `fix/audit-phase-d-polish`)
+
+- **NET-01**: discovery probed only (22, 80, 443, 445, 3389), so an
+  8080-only host in a range was skipped as dead with no CLI remedy.
+  `--discovery-ports` adds probes; requested web ports are always
+  unioned in (constructor + CLI); the effective set is in the scope
+  record; non-answering ≠ dead is stated in report limitations.
+- **NET-03**: `_iter_hosts` deduped target strings only; overlapping
+  ranges rescanned addresses (and re-sent credentials). Address-level
+  seen set, first occurrence wins; memory bounded by the range cap
+  unless `--force` (documented).
+- **NET-05**: web scan created one task per stored host. Bounded
+  FIRST_COMPLETED scheduling at web concurrency; synthetic 200-host
+  test asserts live tasks stay ≤ concurrency + slack.
+- **PERF-02**: no preflight estimate; a /16 × 1000 ports started
+  silently. Estimate printed always (range-arithmetic host count,
+  capped; unresolved hostname = 1), refusal above 10M attempts
+  without `--force`, before filesystem access.
+- **INV-04**: IPv6 targets rendered `2001:db8::1:443` everywhere.
+  `format_target` brackets literals (zone `%25`) at display sites
+  only; raw fields unchanged; sort key bracket-aware.
+- **PERF-01**: only safe wins — per-report banner-match cache,
+  O(1) recommendation target dedup, single signature-DB read.
+  Residual documented: in-memory report materialization; pagination
+  deferred rather than a risky rewrite.
+- Tests first (13 failing), then 12 regression + 1 integration
+  (loopback range, ephemeral web port discovered via union, estimate
+  printed, formats agree). 787 total.

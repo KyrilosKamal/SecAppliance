@@ -17,6 +17,7 @@ from rich.console import Console
 
 from core.database import DatabaseManager
 from core.network_scanner import (
+    DISCOVERY_PORTS,
     NetworkScanner,
     is_multi_host,
     resolve_hostname_addresses,
@@ -260,6 +261,34 @@ def resolve_online_enabled(*, online: bool, offline: bool) -> bool:
     return bool(online)
 
 
+#: PERF-02: refuse absurd workloads unless the operator forces them.
+MAX_WORKLOAD_ATTEMPTS = 10_000_000
+
+
+def estimate_workload(hosts: int, ports: int, web_ports: int,
+                      discovery_ports: int, rate: float) -> dict:
+    """Preflight workload estimate (PERF-02), pure arithmetic.
+
+    Upper bound: every host x every scan port, plus discovery probes
+    and web assessments. ``min_seconds_at_rate`` is the floor imposed
+    by ``--rate`` (None when unlimited; concurrency/timeouts still
+    bound the real duration).
+    """
+    port_attempts = hosts * ports
+    discovery_attempts = hosts * discovery_ports
+    web_attempts = hosts * web_ports
+    total = port_attempts + discovery_attempts + web_attempts
+    return {
+        "hosts": hosts,
+        "ports": ports,
+        "port_attempts": port_attempts,
+        "discovery_attempts": discovery_attempts,
+        "web_attempts": web_attempts,
+        "total_attempts": total,
+        "min_seconds_at_rate": (total / rate) if rate and rate > 0 else None,
+    }
+
+
 async def _record_coverage(db, scan_id, *scanners):
     """Persist merged REL-01 counters; return the merged record.
 
@@ -324,7 +353,7 @@ def scan(
         False, "--accept-invalid-certs", help="Skip TLS certificate validation for WinRM and web checks (insecure)."
     ),
     force: bool = typer.Option(
-        False, "--force", help="Allow scanning ranges larger than 65,536 addresses (an IPv4 /16; hosts are streamed, not materialized)."
+        False, "--force", help="Allow scanning ranges larger than 65,536 addresses (an IPv4 /16; hosts are streamed, not materialized) and workloads above 10,000,000 connection attempts."
     ),
     allow_insecure_winrm_http: bool = typer.Option(
         False, "--allow-insecure-winrm-http", help="Allow WinRM over plaintext HTTP on port 5985 (NTLM credentials are sent unencrypted). WinRM uses HTTPS on port 5986 by default."
@@ -340,6 +369,9 @@ def scan(
     ),
     discovery_timeout: float = typer.Option(
         2.0, "--discovery-timeout", help="Seconds to wait for a host to answer during discovery (must be greater than 0)."
+    ),
+    discovery_ports: Optional[str] = typer.Option(
+        None, "--discovery-ports", help="Extra ports probed to decide whether a range host is alive (e.g. '2222,8080'). Added to the defaults (22,80,443,445,3389); requested web ports are always probed too. Non-answering does not prove a host is dead."
     ),
     creds_all_hosts: bool = typer.Option(
         False, "--creds-all-hosts", help="Send credentials to every alive host that exposes the auth service. Required when scanning a range with -u."
@@ -395,6 +427,11 @@ def scan(
     # typer.Exit itself, so this must not be wrapped: catching it here printed a
     # second, generic error after the real one.
     web_ports_list = parse_ports(web_ports)
+    # NET-01: effective discovery set = defaults + operator ports +
+    # requested web ports (union, order-preserving).
+    extra_discovery = parse_ports(discovery_ports) if discovery_ports else []
+    effective_discovery_ports = list(dict.fromkeys(
+        list(DISCOVERY_PORTS) + extra_discovery + web_ports_list))
 
     # Parse port ranges. typer.Exit subclasses RuntimeError, so it has to be
     # re-raised ahead of the generic handler; otherwise the specific message was
@@ -512,6 +549,46 @@ def scan(
             )
             raise typer.Exit(code=1)
 
+    # PERF-02: preflight workload estimate, printed always, before any
+    # filesystem access or prompt. Host counting is range arithmetic
+    # (capped), never enumeration; an unresolved hostname counts as 1.
+    per_host_attempts = len(ports_list) + len(web_ports_list) + (
+        len(effective_discovery_ports)
+        if not no_discovery and is_multi_host(target) else 0)
+    host_cap = MAX_WORKLOAD_ATTEMPTS // max(1, per_host_attempts) + 1
+    if resolved_targets is not None:
+        estimated_hosts = len(resolved_addresses)
+    else:
+        estimated_hosts = count_hosts(target, exclude_networks, host_cap)
+    estimate = estimate_workload(
+        hosts=estimated_hosts,
+        ports=len(ports_list),
+        web_ports=len(web_ports_list),
+        discovery_ports=(len(effective_discovery_ports)
+                         if not no_discovery and is_multi_host(target)
+                         else 0),
+        rate=rate,
+    )
+    rate_note = (
+        f"; at --rate {rate:g}/s that is at least "
+        f"{estimate['min_seconds_at_rate']:,.0f}s"
+        if estimate["min_seconds_at_rate"] is not None else "")
+    console.print(
+        f"[cyan]Workload estimate: {estimate['hosts']:,} host(s) x "
+        f"{estimate['ports']:,} port(s) = "
+        f"{estimate['port_attempts']:,} port attempts"
+        f" (+{estimate['discovery_attempts']:,} discovery, "
+        f"+{estimate['web_attempts']:,} web; "
+        f"{estimate['total_attempts']:,} total){rate_note}.[/cyan]"
+    )
+    if estimate["total_attempts"] > MAX_WORKLOAD_ATTEMPTS and not force:
+        console.print(
+            f"[red]Error: estimated workload exceeds "
+            f"{MAX_WORKLOAD_ATTEMPTS:,} connection attempts. Narrow the "
+            "target/ports, or pass --force to run it anyway.[/red]"
+        )
+        raise typer.Exit(code=1)
+
     # Credentials never come from the command line: a --password flag would leak
     # the secret into the process list and shell history. Read the environment
     # variable first, otherwise prompt without echo.
@@ -581,6 +658,7 @@ def scan(
         accept_invalid_certs=accept_invalid_certs,
         accept_unknown_hosts=accept_unknown_hosts,
         resolved_addresses=resolved_addresses,
+        discovery_ports=effective_discovery_ports,
     )
 
     # Ensure output directory exists
@@ -619,6 +697,8 @@ def scan(
                 allow_insecure_winrm_http=allow_insecure_winrm_http,
                 offline=offline,
                 discovery=not no_discovery,
+                discovery_ports=tuple(effective_discovery_ports),
+                web_ports=web_ports_list,
                 discovery_timeout=discovery_timeout,
                 creds_all_hosts=creds_all_hosts,
                 exclude=exclude_networks,

@@ -13,7 +13,7 @@ from typing import List, Optional, Tuple, Dict, Any, Iterator
 from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskProgressColumn
 
 from utils.logger import logger
-from utils.net_utils import map_tcp_state, classify_ip
+from utils.net_utils import format_target, map_tcp_state, classify_ip
 from utils.scope import filter_excluded_addresses, is_excluded
 from core.coverage import new_coverage, record_failure
 from core.database import DatabaseManager
@@ -253,7 +253,8 @@ class NetworkScanner:
                  exclude: Optional[List[Any]] = None,
                  rate_limiter: Optional[Any] = None,
                  resolver: Optional[Any] = None,
-                 resolved_targets: Optional[Dict[str, List[str]]] = None):
+                 resolved_targets: Optional[Dict[str, List[str]]] = None,
+                 web_ports: Optional[List[int]] = None):
         """
         Initialize the network scanner.
 
@@ -294,7 +295,10 @@ class NetworkScanner:
         self.per_host_workers = max(1, per_host_workers)
         self.host_concurrency = max(1, host_concurrency)
         self.discovery = discovery
-        self.discovery_ports = tuple(discovery_ports)
+        # NET-01: requested web ports are always discovery probes too,
+        # so a host answering only on e.g. 8080 is not skipped as dead.
+        self.discovery_ports = tuple(dict.fromkeys(
+            list(discovery_ports) + list(web_ports or [])))
         self.discovery_timeout = discovery_timeout
         self.discovery_stats: Dict[str, int] = {"probed": 0, "alive": 0}
         self.dns_timeout = dns_timeout
@@ -403,10 +407,10 @@ class NetworkScanner:
             return False
         except OSError as e:
             if e.errno in _UNREACHABLE_ERRNOS:
-                logger.debug(f"{ip}:{port} unreachable ({e})")
+                logger.debug(f"{format_target(ip, port)} unreachable ({e})")
             return False
         except Exception as e:
-            logger.debug(f"Discovery probe {ip}:{port} failed: {e}")
+            logger.debug(f"Discovery probe {format_target(ip, port)} failed: {e}")
             return False
         finally:
             if writer is not None:
@@ -526,7 +530,7 @@ class NetworkScanner:
                     # No banner or timeout during banner grab is fine
                     pass
                 except Exception as e:
-                    logger.debug(f"Banner grab error on {ip}:{port} - {e}")
+                    logger.debug(f"Banner grab error on {format_target(ip, port)} - {e}")
 
                 # Close the connection
                 writer.close()
@@ -553,7 +557,7 @@ class NetworkScanner:
                 # Port is closed or unreachable
                 return None
             except Exception as e:
-                logger.debug(f"Unexpected error scanning {ip}:{port} - {e}")
+                logger.debug(f"Unexpected error scanning {format_target(ip, port)} - {e}")
                 return None
 
     async def get_active_connections(self, scan_id: int = None) -> Tuple[List[Dict[str, Any]], str]:
@@ -781,7 +785,7 @@ class NetworkScanner:
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:
-                    logger.debug(f"Error during port scan {ip}:{port}: {e}")
+                    logger.debug(f"Error during port scan {format_target(ip, port)}: {e}")
 
         workers = [
             asyncio.create_task(worker())
@@ -981,12 +985,18 @@ class NetworkScanner:
         return is_multi_host(unique[0]) if unique else False
 
     def _iter_hosts(self, targets: List[str]) -> Iterator[str]:
-        """Yield hosts lazily without materializing the full expansion.
+        """Yield hosts lazily, each expanded address exactly once (NET-03).
 
-        Targets are deduplicated by string only, so overlapping CIDR ranges may
-        still yield the same host more than once.
+        Overlapping targets (``/24`` + ``/25`` + a single address, or a
+        hostname resolving into a scanned range) are deduplicated by
+        address, first occurrence wins, exclusions still apply. The
+        seen set holds one short string per unique address actually
+        yielded: bounded by the 65,536-address range cap unless
+        ``--force`` is used, in which case it grows with the unique
+        addresses scanned (documented trade-off for exact dedup).
         """
         seen_targets = set()
+        seen_addresses = set()
         for target in targets:
             if target in seen_targets:
                 continue
@@ -994,13 +1004,18 @@ class NetworkScanner:
             try:
                 network = ipaddress.ip_network(target, strict=False)
             except ValueError:
-                if not is_excluded(target, self.exclude):
+                if target not in seen_addresses and not is_excluded(
+                        target, self.exclude):
+                    seen_addresses.add(target)
                     yield target
                 continue
             for ip in network.hosts():
                 address = str(ip)
+                if address in seen_addresses:
+                    continue
                 if is_excluded(address, self.exclude):
                     continue
+                seen_addresses.add(address)
                 yield address
 
     async def _scan_host_and_collect(self, ip: str, scan_id: int, ports: List[int],
@@ -1137,6 +1152,19 @@ class NetworkScanner:
                 if running:
                     await asyncio.wait(running)
 
+            non_answering = (self.discovery_stats["probed"]
+                             - self.discovery_stats["alive"])
+            if use_discovery and non_answering:
+                self.limitations.add(
+                    f"Discovery: {non_answering} of "
+                    f"{self.discovery_stats['probed']} probed host(s) did "
+                    f"not answer discovery ports "
+                    f"{list(self.discovery_ports)} and were not scanned. "
+                    "Non-answering does not prove a host is dead or "
+                    "offline: firewalled/filtered hosts may be missed. "
+                    "Use --no-discovery or --discovery-ports to widen "
+                    "the probe set."
+                )
             # Report an honest probed count: addresses examined, which differs
             # from the number of hosts stored once discovery is on.
             probed = self.discovery_stats["probed"] if use_discovery else handled
