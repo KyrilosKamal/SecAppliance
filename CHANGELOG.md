@@ -11,7 +11,8 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
 - **Project website** (`docs/index.html`): single-file landing page for
   GitHub Pages (privacy-first positioning, install/quick-start, honest
   limitations), served from `docs/` with `.nojekyll`. Live at
-  https://kyriloskamal.github.io/SecAppliance/ once Pages is enabled.
+  https://kyriloskamal.github.io/SecAppliance/ (GitHub Pages enabled,
+  serving `main` → `docs/`).
 - **Website install steps**: the site's Install section is now a numbered
   four-step guide (check Python 3.11+, pick pipx / pip-in-venv / clone,
   verify with `secappliance --version`, first scan) matching the README.
@@ -31,6 +32,10 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
     addresses; the resolution is recorded in the scope and limitations.
   - NET-02: a single target whose selected ports are all closed still gets
     its uncovered web ports assessed.
+  - Verified with 35 regression tests plus 2 end-to-end integration tests
+    (CLI → scope/resolution/exclusion → banner scan → web/TLS → offline
+    CVE → HTML/JSON/SARIF → `--fail-on` exit → limitations; 683 tests
+    total).
 
 ## [3.0.0] - 2026-12-12
 
