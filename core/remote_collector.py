@@ -3,7 +3,7 @@ import re
 import paramiko
 import winrm
 import json
-from typing import List, Dict, Any, Tuple
+from typing import List, Dict, Any, Optional, Tuple
 
 from utils.logger import logger
 from utils.net_utils import map_tcp_state, classify_ip
@@ -117,6 +117,34 @@ def parse_ss_output(text: str) -> List[Dict[str, Any]]:
     return connections
 
 
+def _scrub(text: object, secret: Optional[str]) -> str:
+    """Return ``text`` as a string with ``secret`` removed.
+
+    Transport exceptions and remote stderr can echo the credential back;
+    they must never reach the log verbatim.
+    """
+    rendered = str(text)
+    if secret:
+        rendered = rendered.replace(secret, "[redacted]")
+    return rendered
+
+
+def winrm_endpoint(target_ip: str, insecure_http: bool = False) -> str:
+    """Build the WinRM endpoint URL, bracketing IPv6 literals.
+
+    ``https://2001:db8::10:5986/wsman`` is not a valid URL; the host must be
+    ``[2001:db8::10]``. Already-bracketed input is kept as-is, and an IPv6
+    zone id (``fe80::1%eth0``) is percent-encoded per RFC 6874.
+    """
+    host = target_ip.strip()
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    if ":" in host:  # IPv6 literal
+        host = "[" + host.replace("%", "%25") + "]"
+    scheme, port = ("http", 5985) if insecure_http else ("https", 5986)
+    return f"{scheme}://{host}:{port}/wsman"
+
+
 class RemoteCollector:
     def __init__(self, accept_unknown_hosts: bool = False, accept_invalid_certs: bool = False,
                  allow_insecure_winrm_http: bool = False):
@@ -135,19 +163,21 @@ class RemoteCollector:
         self.accept_invalid_certs = accept_invalid_certs
         self.allow_insecure_winrm_http = allow_insecure_winrm_http
 
-    def collect_connections(self, target_ip: str, username: str, password: str, auth_type: str = 'winrm') -> List[Dict[str, Any]]:
+    def collect_connections(self, target_ip: str, username: str, password: Optional[str] = None,
+                            auth_type: str = 'winrm', key_file: Optional[str] = None) -> List[Dict[str, Any]]:
         """
         Collect active network connections from a remote host.
         """
         if auth_type == 'ssh':
-            return self._collect_ssh(target_ip, username, password)
+            return self._collect_ssh(target_ip, username, password, key_file=key_file)
         elif auth_type == 'winrm':
             return self._collect_winrm(target_ip, username, password)
         else:
             logger.error(f"Unsupported auth type: {auth_type}")
             return []
 
-    def _collect_ssh(self, target_ip: str, username: str, password: str) -> List[Dict[str, Any]]:
+    def _collect_ssh(self, target_ip: str, username: str, password: Optional[str] = None,
+                     key_file: Optional[str] = None) -> List[Dict[str, Any]]:
         """Collect via SSH using paramiko."""
         connections: List[Dict[str, Any]] = []
         ssh = paramiko.SSHClient()
@@ -164,7 +194,12 @@ class RemoteCollector:
                         ssh.load_host_keys(known_hosts)
                     except (OSError, paramiko.SSHException) as e:
                         logger.warning(f"Failed to load known_hosts from {known_hosts}: {e}")
-            ssh.connect(target_ip, username=username, password=password, timeout=10)
+            # Key auth when a key file is given; the password, if any,
+            # is then the key passphrase. Agent/key discovery stays off
+            # so collection never silently uses unrelated identities.
+            ssh.connect(target_ip, username=username, password=password,
+                        key_filename=key_file, look_for_keys=False,
+                        allow_agent=False, timeout=10)
 
             # Bound the command so an unresponsive `ss` cannot hang the worker
             # thread; parsing is a pure function over the resulting text.
@@ -172,7 +207,7 @@ class RemoteCollector:
             output = stdout.read().decode("utf-8", errors="ignore")
             connections = parse_ss_output(output)
         except paramiko.SSHException as e:
-            logger.error(f"SSH collection failed on {target_ip}: {e}")
+            logger.error(f"SSH collection failed on {target_ip}: {_scrub(e, password)}")
             if not self.accept_unknown_hosts and "host key" in str(e).lower():
                 logger.error(
                     f"Unknown host key for {target_ip}. Add it to known_hosts "
@@ -180,7 +215,7 @@ class RemoteCollector:
                     "--accept-unknown-hosts to skip verification."
                 )
         except Exception as e:
-            logger.error(f"SSH collection failed on {target_ip}: {e}")
+            logger.error(f"SSH collection failed on {target_ip}: {_scrub(e, password)}")
         finally:
             # Close even when connect() failed part-way through negotiation.
             try:
@@ -189,7 +224,7 @@ class RemoteCollector:
                 pass
         return connections
 
-    def _collect_winrm(self, target_ip: str, username: str, password: str) -> List[Dict[str, Any]]:
+    def _collect_winrm(self, target_ip: str, username: str, password: Optional[str]) -> List[Dict[str, Any]]:
         """Collect via WinRM."""
         connections = []
         # Clean username
@@ -203,13 +238,13 @@ class RemoteCollector:
 
         # HTTPS on 5986 by default so NTLM credentials are never sent in the clear.
         if self.allow_insecure_winrm_http:
-            endpoint = f"http://{target_ip}:5985/wsman"
+            endpoint = winrm_endpoint(target_ip, insecure_http=True)
             logger.warning(
                 f"WinRM on {target_ip} uses plaintext HTTP port 5985: NTLM credentials are sent "
                 "unencrypted. Drop --allow-insecure-winrm-http to use HTTPS on port 5986."
             )
         else:
-            endpoint = f"https://{target_ip}:5986/wsman"
+            endpoint = winrm_endpoint(target_ip)
 
         try:
             session = winrm.Session(
@@ -258,8 +293,8 @@ class RemoteCollector:
                         "status": map_tcp_state(conn.get('State'))
                     })
             else:
-                logger.error(f"WinRM collection failed on {target_ip}. Code: {result.status_code}. Error: {result.std_err.decode('utf-8')}")
+                logger.error(f"WinRM collection failed on {target_ip}. Code: {result.status_code}. Error: {_scrub(result.std_err.decode('utf-8', errors='replace'), password)}")
         except Exception as e:
             status_code = getattr(e, 'status_code', 'N/A')
-            logger.error(f"WinRM collection failed on {target_ip} (Code: {status_code}): {e}")
+            logger.error(f"WinRM collection failed on {target_ip} (Code: {status_code}): {_scrub(e, password)}")
         return connections

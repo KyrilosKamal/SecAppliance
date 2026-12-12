@@ -631,7 +631,8 @@ class NetworkScanner:
                         target,
                         credentials["username"],
                         credentials["password"],
-                        credentials["auth_type"]
+                        credentials["auth_type"],
+                        key_file=credentials.get("key_file"),
                     )
                     if not connections:
                         # Fallback if empty and local
@@ -750,7 +751,7 @@ class NetworkScanner:
 
         # Process results
         open_ports = []
-        for port, result in results:
+        for _port, result in results:
             if result is None:
                 continue
             port_number, protocol, banner, service_info = result

@@ -2,6 +2,7 @@
 the CVE cache TTL, and concurrency under the single write lock."""
 import asyncio
 import json
+import sqlite3
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -460,5 +461,5 @@ def test_connect_failure_is_reported(workdir):
         await db.connect()
         await db.close()
 
-    with pytest.raises(Exception):
+    with pytest.raises(sqlite3.OperationalError):
         run(scenario())

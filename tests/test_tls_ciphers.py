@@ -91,7 +91,7 @@ def group_connect(accept, calls=None):
     async def connect(host, port, ctx):
         if calls is not None:
             calls.append(ctx)
-        for group, cipher in accept.items():
+        for _group, cipher in accept.items():
             if ctx.get_ciphers() and any(c["name"] == cipher for c in ctx.get_ciphers()):
                 return None, FakeWriter(cipher)
         raise ssl_error("SSLV3_ALERT_HANDSHAKE_FAILURE")

@@ -8,6 +8,27 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
 ## [Unreleased]
 
 ### Added
+- **CI and supply-chain hardening (Phase 5).** New `quality` CI job:
+  ruff lint (pyflakes-equivalent + pycodestyle errors + bugbear; the one
+  duplicate dict key it found is fixed), mypy on the gradual scope in
+  `pyproject.toml` (`core/versioning.py`, `core/enrichment.py`,
+  `utils/scope.py` — clean), pip-audit over the pinned runtime and dev
+  dependencies (no known vulnerabilities at introduction), and a
+  coverage gate (floor 84%, measured 86.3%, ratchets up only). Test
+  matrix now also runs Windows and macOS (Python 3.13) alongside Linux
+  3.11/3.13. `.github/dependabot.yml` watches pip and GitHub Actions
+  weekly. SARIF output is validated in tests against the vendored
+  official SARIF 2.1.0 JSON schema (offline, no network).
+- **Credentialed collection hardening (Phase 4).** SSH key authentication
+  via `--ssh-key`/`--key-file` (requires `-u` and `-a ssh`, validated
+  before any filesystem access; `SECAPPLIANCE_PASSWORD` becomes the key
+  passphrase and no prompt is shown; agent/key discovery disabled so
+  unrelated identities are never used silently). WinRM endpoints now
+  bracket IPv6 literals (`https://[2001:db8::10]:5986/wsman`).
+  Transport errors and remote stderr are scrubbed of the password before
+  logging. Mocked WinRM/SSH tests (success, auth failure, timeout,
+  malformed output, endpoint/cert selection) lift
+  `core/remote_collector.py` coverage from 60% to 91%.
 - **Detection depth (Phase 3).** Real version parsing/comparison and
   affected-range matching (`core/versioning.py`) replace text-prefix
   comparison everywhere. The 7 offline CVE signatures moved from code

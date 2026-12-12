@@ -964,3 +964,43 @@ This concludes all 25 items from the original code review. All Critical, Major, 
 - Verification:
   - `tests/test_detection_depth.py` (43 tests): version edge cases, range in/out, DB load + corrupt/missing fallback, CPE/range/exact/product fixture matching incl. the nginx no-match, KEV/EPSS enrichment + cache + 503 degradation, DB round-trip with KEV-first ordering, JSON/SARIF field surfacing. Suite total 567 → 610, all passing from a `/tmp` copy with setgid stripped; `pyflakes` clean; `docs/smoke_test.py` passes. Two existing tests updated for the intentional spec change (prefix matching removed; schema version 4 → 5).
   - **Real end-to-end runs:** loopback `--offline --format json` scans — OpenSSH_7.2p2 banner yields CVE-2016-6210 with `match_type: range`, `matched_version: 7.2p2`, signature DB 2026.12.12 in the JSON; OpenSSH_9.6p1 yields no offline CVE. Wheel inspected (`config/cve_signatures.json`, `core/versioning.py`, `core/enrichment.py` present) and installed to a clean target outside the repo: signature DB loads and range matching works from the installed copy.
+
+## Phase 4 — credentialed collection hardening (2026-12-12)
+
+Problem: `core/remote_collector.py` was at 60% coverage with the WinRM path
+essentially untested; the WinRM endpoint interpolated the target verbatim,
+producing invalid URLs for IPv6 (`https://2001:db8::10:5986/wsman`); SSH
+supported password auth only; and transport exceptions / remote stderr were
+logged verbatim, so a server echoing the credential would write it to the log.
+
+Fix: `winrm_endpoint()` brackets IPv6 literals (zone ids percent-encoded);
+`--ssh-key`/`--key-file` key auth validated before filesystem access, with
+agent/key discovery disabled; `_scrub()` removes the password from every
+collector error log line. Credential audit: scope record, reports and DB
+writes carry no password, username, or key contents (key path appears only
+in its own validation error).
+
+Verified: 28 new tests written first (11 failed before: IPv6 endpoints,
+secret scrubbing, key auth, CLI validation), mocked `winrm.Session` and
+paramiko client covering success/single-dict normalization, auth failure,
+timeout, malformed JSON/output, HTTPS-vs-HTTP and cert-validation flags.
+Collector coverage 60% -> 91%.
+
+## Phase 5 — CI & supply-chain hardening (2026-12-12)
+
+Problem: CI proved only Ubuntu + pytest; no lint, dependency audit,
+coverage floor, type checking, or Dependabot config, and SARIF output had
+never been validated against the official schema.
+
+Fix: `quality` job (ruff E4/E7/E9/F/B with the Typer `B008` idiom ignored
+in `main.py` only; mypy gradual scope versioning/enrichment/scope, made
+clean by fixing the findings; pip-audit on both pinned requirement files;
+coverage gate floor 84% vs 86.3% measured). Windows + macOS test jobs
+added (Python 3.13); smoke tests stay Linux-only. Dependabot weekly for
+pip and github-actions. Official SARIF 2.1.0 schema vendored under
+`tests/fixtures/` and validated offline with jsonschema.
+
+Verified locally: ruff/mypy/pyflakes clean, pip-audit "No known
+vulnerabilities found", 640 tests passing with coverage gate reached,
+YAML parsed. Windows/macOS jobs and the pip-audit network call are
+CI-only until the first run on GitHub.

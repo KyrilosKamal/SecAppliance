@@ -125,9 +125,9 @@ async def enrich_findings(session, findings: List[Dict[str, Any]],
             finding.setdefault("kev", None)
             finding.setdefault("kev_date_added", None)
         else:
-            finding["kev"] = cve_id in catalog
-            finding["kev_date_added"] = catalog.get(cve_id)
-        score = scores.get(cve_id) or {}
+            finding["kev"] = cve_id in catalog if cve_id else None
+            finding["kev_date_added"] = catalog.get(cve_id) if cve_id else None
+        score = (scores.get(cve_id) if cve_id else None) or {}
         finding["epss_score"] = score.get("epss_score")
         finding["epss_percentile"] = score.get("epss_percentile")
     return findings

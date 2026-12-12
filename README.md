@@ -219,6 +219,7 @@ From a source checkout without installing, `python main.py [OPTIONS]` is equival
 | `--username`, `-u` | str | Remote SSH/WinRM username | None |
 | `--creds-all-hosts` | bool | Send credentials to every alive host exposing the authentication service | False |
 | `--auth-type`, `-a` | `winrm` \| `ssh` | Authentication protocol for credentialed deep collection | `winrm` |
+| `--ssh-key`, `--key-file` | path | SSH private key for credentialed collection (requires `-u` and `-a ssh`); `SECAPPLIANCE_PASSWORD` is the key passphrase if set |
 | `--output-dir`, `-o` | path | Output directory for reports | `reports` |
 | `--verbose`, `-v` | bool | Enable detailed debug logging | False |
 | `--accept-unknown-hosts` | bool | Automatically accept unknown SSH host keys (insecure) | False |
@@ -504,7 +505,7 @@ SecAppliance/
 ├── utils/                       # Logger, network utilities, scope,
 │                                # rate limiting
 │
-├── tests/                       # Offline pytest suite (610 tests)
+├── tests/                       # Offline pytest suite (640 tests)
 │
 ├── docs/
 │   ├── REVIEW_FIXES.md          # Engineering log
