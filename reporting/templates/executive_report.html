@@ -80,6 +80,8 @@
                                 <div class="gauge-fill" style="width: {{ risk_percentage }}%;"></div>
                             </div>
                             <div class="gauge-label">Risk Score: {{ risk_score }}/100</div>
+                            {% if completeness_text %}<div class="gauge-label completeness">{{ completeness_text }}</div>{% endif %}
+                            {% if exposure_findings_count is defined %}<div class="gauge-label">Port-exposure findings (source: exposure): {{ exposure_findings_count }} of {{ total_vulnerabilities }} total{% if exposure_breakdown %} (Critical {{ exposure_breakdown.CRITICAL }}, High {{ exposure_breakdown.HIGH }}, Medium {{ exposure_breakdown.MEDIUM }}, Low {{ exposure_breakdown.LOW }}, Info {{ exposure_breakdown.INFO }}){% endif %}. Exposure means the port was reachable; protocol configuration was not verified.</div>{% endif %}
                         </div>
                     </div>
                 </div>
@@ -114,7 +116,7 @@
                 <div class="kpi-item">
                     <div class="kpi-icon online-cves">🌐</div>
                     <div class="kpi-value">{{ online_cves_count }}</div>
-                    <div class="kpi-label">Online CVEs (CIRCL)</div>
+                    <div class="kpi-label">Online CVEs confirmed (CIRCL){% if online_product_only_count %} + {{ online_product_only_count }} product-only informational{% endif %}</div>
                 </div>
                 <div class="kpi-divider"></div>
                 <div class="kpi-item">
@@ -192,9 +194,9 @@
             {% endif %}
         </section>
 
-        {% if scan_status in ['failed', 'running'] %}
+        {% if scan_status in ['failed', 'running', 'partial'] %}
         <section class="cve-details">
-            <p class="no-traffic-text"><strong>This scan did not complete; results are partial.</strong></p>
+            <p class="no-traffic-text"><strong>{% if scan_status == 'partial' %}This scan is partial: some checks failed (see Scan limitations and coverage).{% else %}This scan did not complete; results are partial.{% endif %}</strong></p>
         </section>
         {% endif %}
 
@@ -239,7 +241,7 @@
         <section class="cve-details">
             <h2 class="section-title">Online CVE Findings (CIRCL)</h2>
             <p class="no-traffic-text">Product and version matches resolved online against the CIRCL Vulnerability-Lookup API. This is an additional layer; the offline signature mapping above remains authoritative.</p>
-            <p class="no-traffic-text">Online CVE matches are shown for context and are not included in the risk score or vulnerability totals.</p>
+            <p class="no-traffic-text">Online CVE matches are shown for context and are not included in the risk score or vulnerability totals. The Online CVEs KPI counts confirmed version matches only; product-only matches are informational (the record carried no machine-readable version data) and are counted separately.</p>
             {% if cve_mode == 'offline' or online_status == 'disabled' %}
             <div class="no-traffic-container">
                 <p class="no-traffic-text"><strong>Offline mode.</strong> Online CVE/KEV/EPSS sources were not queried for this scan (the v3.0.0 default), so no banner data left the machine. Findings above come from the local signature database only; absence of online findings is not a clean result. Pass --online to enable enrichment.</p>
@@ -269,11 +271,11 @@
                         <tr>
                             <td>{{ cve.ip_address }}</td>
                             <td>{{ cve.cve_id }}</td>
-                            <td><span class="severity-tag {{ cve.severity|lower }}">{{ cve.severity }}</span></td>
+                            <td><span class="severity-tag {{ cve.severity|lower }}">{{ cve.severity_label or cve.severity }}</span></td>
                             <td>{{ '%.1f'|format(cve.cvss_score or 0) }}</td>
                             <td>{% if cve.kev %}Known exploited{% if cve.kev_date_added %} ({{ cve.kev_date_added }}){% endif %}{% elif cve.kev is sameas false %}No{% else %}Unknown{% endif %}</td>
                             <td>{% if cve.epss_score is not none %}{{ '%.3f'|format(cve.epss_score) }}{% else %}Unknown{% endif %}</td>
-                            <td>{{ cve.match_type or 'unknown' }}{% if cve.confidence %} ({{ cve.confidence }} confidence){% endif %}</td>
+                            <td>{{ cve.match_type or 'unknown' }}{% if cve.confidence %} ({{ cve.confidence }} confidence){% endif %}{% if cve.informational %} — product-only, informational; version not confirmed{% endif %}</td>
                             <td>{{ cve.summary or 'No description available.' }}</td>
                         </tr>
                         {% endfor %}
@@ -431,6 +433,18 @@
                         Authenticated connection mapping was skipped: this is a remote target and no credentials were supplied. Re-run with --username to collect live sockets.
                     {% elif connection_status == 'no_service' %}
                         Authenticated collection skipped: the SSH/WinRM service was not reachable on this host, so no credentials were sent.
+                    {% elif connection_status == 'success_empty' %}
+                        Collection succeeded and observed zero active connections.
+                    {% elif connection_status == 'auth_failure' %}
+                        Credentialed collection failed: authentication was rejected.
+                    {% elif connection_status == 'timeout' %}
+                        Credentialed collection timed out.
+                    {% elif connection_status == 'unsupported' %}
+                        Credentialed collection is unsupported on this host (required command or protocol unavailable).
+                    {% elif connection_status == 'parse_error' %}
+                        Credentialed collection returned output that could not be parsed.
+                    {% elif connection_status in ['connection_failure', 'command_failure'] %}
+                        Credentialed collection failed ({{ connection_status }}); see Scan limitations.
                     {% elif connection_status == 'no_data' or connection_status == 'success' %}
                         No active connections detected.
                     {% else %}

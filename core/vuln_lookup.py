@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from core.signatures import validate_cve_signatures
 from core.versioning import version_in_range
 from utils.logger import logger
 
@@ -47,14 +48,22 @@ def load_signature_db(path=None) -> Dict[str, Any]:
         return {**empty, "error": f"offline CVE signature database could not be loaded: {exc}"}
     if not isinstance(data, dict) or not isinstance(data.get("signatures"), list):
         return {**empty, "error": "offline CVE signature database is malformed"}
-    signatures = [s for s in data["signatures"]
-                  if isinstance(s, dict) and s.get("cve") and s.get("affected")]
+    # INV-05: shared entry validation. Invalid entries are dropped and
+    # surfaced via error (a scan limitation in the report); valid
+    # entries still match. An invalid severity never becomes INFO.
+    signatures, errors = validate_cve_signatures(data)
+    error = None
+    if errors:
+        error = ("offline CVE signature validation failed: "
+                 + "; ".join(errors)
+                 + ". The affected signatures were not used.")
+        logger.error(error)
     return {
         "schema_version": data.get("schema_version"),
         "db_version": data.get("db_version"),
         "db_date": data.get("db_date"),
         "signatures": signatures,
-        "error": None,
+        "error": error,
     }
 
 

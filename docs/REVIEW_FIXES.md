@@ -1136,3 +1136,92 @@ expired 12h ago -> offline CVE medium confidence + mocked online layer
   distro builds whose backported fixes are invisible in the banner.
   A distribution suffix (`-1ubuntu4.7` etc.) now yields medium
   confidence plus a possible-backport note; bare versions stay high.
+
+## Audit Phase C — reliability & honesty (2026-12-12)
+
+External audit findings REL-01/02, INV-03/05, RISK-01/02, WEB-04,
+DOC-01/02 and the CVE-04 residual, each verified against the code
+before fixing. Tests first: tests/test_audit_phase_c.py (38 tests,
+all failing before the fix) plus tests/test_integration_phase_c.py
+(end-to-end CLI: injected host failure + injected web failure +
+malformed temp signatures + structured success-zero collection mock +
+SMB exposure -> HTML/JSON/SARIF -> `--fail-on high` exit 2 ->
+`partial` status, coverage counters/completeness, limitations).
+Phase A/B integration tests still pass. Suite 735 -> 774.
+
+- REL-01: `scan_targets` swallowed per-host exceptions at debug level,
+  web per-port errors were log-only, and main unconditionally stored
+  `completed`. New `core/coverage.py` counts host scans and web
+  assessments (attempted/succeeded/failed/skipped) with affected
+  targets/reasons as limitations; counters persist via migration 6
+  (`scans.coverage_json`); any failure (host, web, collection,
+  signature validation) yields status `partial`. Design decisions:
+  discovery-dead hosts and connection-refused web ports are
+  skipped/not-testable, not failures, so ordinary range scans do not
+  become partial; a header-fetch timeout/other error is a failed web
+  assessment (previously indistinguishable from clean). Old scans
+  have no coverage record and report completeness as unknown.
+- REL-02/INV-03: `collect_connections` returned a bare list, so
+  success-zero, auth failure and a missing `ss` were identical, and
+  the caller marked empty remote results `failed` (or silently fell
+  back to psutil locally). It now returns `CollectionResult` (a list
+  subclass for backward compatibility) with status success /
+  success_empty / auth_failure / connection_failure /
+  permission_denied / unsupported / parse_error / timeout /
+  command_failure and a credential-scrubbed detail. The caller
+  branches on status: success-zero stores `success_empty`, local
+  psutil fallback runs only on failure. WinRM script forces arrays
+  (`@(...)`, `-Depth 4`) with `$ErrorActionPreference='Stop'`, null
+  connections/processes and bare-null JSON normalize to success-zero,
+  single-object JSON still works, and non-zero exits are classified
+  from stderr. SSH reads exit status + stderr; missing `ss` falls
+  back to `netstat -tunp` (new pure parser), both missing is
+  `unsupported`, garbage output is `parse_error`.
+- INV-05: signature files were trusted blindly (log-only failure,
+  unknown severity silently INFO via normalization, duplicates and
+  missing fields uncaught). New shared `core/signatures.py` validates
+  `signatures.json` (sections, required fields, severity enum,
+  header type, port range/protocol, duplicates) and
+  `cve_signatures.json` (required fields, severity enum, aliases,
+  affected-range bounds parseable, duplicates) at load in the web
+  scanner, report generator and offline CVE lookup. Invalid entries
+  are dropped; every error becomes a scan limitation and a coverage
+  failure record (scan `partial`), never a silent clean.
+- RISK-01: port-exposure findings used `source: "port"` with no
+  subtotal, and remediation text could be read as asserting SMBv1/NLA
+  state. Source is now `exposure` in findings/recommendations/HTML/
+  JSON/SARIF, with `exposure_findings_count` + per-severity
+  `exposure_breakdown` beside the gauge and in the JSON summary;
+  description states reachability only, protocol configuration not
+  verified. Severities and score weights unchanged (snapshot test
+  asserts no "SMBv1 is enabled"/"NLA is disabled" wording).
+- RISK-02: the risk gauge implied full coverage. A completeness line
+  beside it (and `summary.coverage`/`summary.completeness` in JSON,
+  run properties in SARIF) states probed/alive, host and web
+  succeeded/attempted with failed/skipped, skipped/not-testable
+  total, completeness % and offline/online mode. Test: partial scan
+  shows reduced completeness with an identical risk score.
+- WEB-04: nothing stated the web checks are static/configuration
+  only. `WEB_COVERAGE_NOTE` now travels in every report's Scan
+  Limitations (HTML/JSON/SARIF) and is stated in README Known
+  Limitations and the website limitations section: tested headers/
+  TLS/Server disclosure vs untested SQL injection, XSS, authentication
+  bypass, SSRF, file upload, business logic, API/DAST.
+- DOC-01: SECURITY.md still claimed 2.6.x support and online-by-
+  default. Rewritten against the code: 3.0.x, `--online` opt-in,
+  exact endpoints (CIRCL vendor/product/per_page — version matched
+  locally, not sent; KEV catalog download; EPSS CVE IDs only), 7-day
+  caches (`cve_cache` table, `kev_cache.json`, `epss_cache.json`),
+  data-dir resolution incl. the Windows doubled path, credential
+  handling (no CLI password, env-var warning, prompt, ssh-key
+  passphrase, agent disabled, scrubbing, range guards), WinRM HTTPS
+  5986 and the three insecure options.
+- DOC-02: TODO's stale "CI quality gates" line removed (landed in
+  3.0.0); genuinely open items kept; Phase A/B/C state synced.
+- CVE-04: product-only online matches inflated the Online CVEs KPI
+  and wore an unqualified severity tag. KPI now counts confirmed
+  version matches only; `online_product_only_count` and
+  `online_cve_total_count` are separate, rows carry
+  `informational: true` and a severity label stating the version was
+  not confirmed, in HTML and JSON. Gate/SARIF exclusion (CVE-01)
+  unchanged.

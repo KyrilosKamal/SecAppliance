@@ -100,7 +100,7 @@ def test_v3_database_migrates_to_current_with_backup(workdir):
             await db.close()
 
     version, scan = run(scenario())
-    assert version == SCHEMA_VERSION == 5  # migration 5: KEV/EPSS columns
+    assert version == SCHEMA_VERSION == 6  # migration 6: coverage counters
     assert scan["operator"] == "alice"            # row intact
     assert scan["notes"] == []                    # NULL -> empty list
     assert "notes_json" in _columns(path)
@@ -248,9 +248,12 @@ def test_block_present_with_heading_intro_and_every_entry(workdir):
         assert note in html
 
 
-def test_block_absent_when_there_are_no_notes(workdir):
+def test_block_present_with_static_web_coverage_note(workdir):
+    # WEB-04: the static web-coverage note is always stated, so the
+    # limitations block is present even with no other notes.
     html, _ = run(_render(workdir, "without", None, hosts=[("10.0.0.1", True, [80])]))
-    assert HEADING not in html and INTRO not in html
+    assert HEADING in html and INTRO in html
+    assert "SQL injection" in html
 
 
 def test_notes_never_change_totals_breakdown_or_score(workdir):
@@ -368,7 +371,7 @@ def test_cli_default_records_online_not_queried(monkeypatch, workdir):
 
 
 # 8. legacy report -----------------------------------------------------------
-def test_legacy_v250_database_report_has_no_block(workdir):
+def test_legacy_v250_database_report_has_static_block(workdir):
     path = workdir / "legacy.db"
     _v3_db(path)
 
@@ -381,7 +384,8 @@ def test_legacy_v250_database_report_has_no_block(workdir):
             await db.close()
 
     html = run(scenario())
-    assert HEADING not in html
+    # WEB-04 static note applies to legacy scans too.
+    assert HEADING in html and "SQL injection" in html
     # The old scan has no hosts: the report still renders, with its honest state.
     assert "No hosts responded. Nothing was assessed." in html
 

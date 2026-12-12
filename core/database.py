@@ -18,7 +18,7 @@ def _parse_timestamp(value: str) -> Optional[datetime]:
 
 
 #: Latest schema version. Bump together with a new MIGRATIONS entry.
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 
 def _parse_scope_json(value):
@@ -50,6 +50,19 @@ def _parse_notes_json(value) -> list:
     if not isinstance(parsed, list):
         return []
     return [str(item) for item in parsed]
+
+
+def _parse_coverage_json(value):
+    """Decode stored coverage counters; None for old/corrupt scans."""
+    if not value:
+        return None
+    try:
+        parsed = json.loads(value)
+    except (TypeError, ValueError) as exc:
+        logger.warning(f"Ignoring unparseable coverage_json: {exc}")
+        return None
+    from core.coverage import clean_coverage
+    return clean_coverage(parsed)
 
 
 def _clean_notes(notes) -> list:
@@ -115,6 +128,11 @@ async def _migration_4_scan_notes(connection) -> None:
     await _ensure_column(connection, "scans", "notes_json", "TEXT")
 
 
+async def _migration_6_scan_coverage(connection) -> None:
+    """Store per-scan coverage counters (REL-01) with the scan."""
+    await _ensure_column(connection, "scans", "coverage_json", "TEXT")
+
+
 async def _migration_5_online_cve_enrichment(connection) -> None:
     """Store match provenance and KEV/EPSS enrichment on online CVEs."""
     for column, decl in (
@@ -135,6 +153,7 @@ MIGRATIONS = (
     (3, "operator_scope", _migration_3_operator_scope),
     (4, "scan_notes", _migration_4_scan_notes),
     (5, "online_cve_enrichment", _migration_5_online_cve_enrichment),
+    (6, "scan_coverage", _migration_6_scan_coverage),
 )
 
 
@@ -196,7 +215,8 @@ class DatabaseManager:
                         end_time TEXT,
                         operator TEXT,
                         scope_json TEXT,
-                        notes_json TEXT
+                        notes_json TEXT,
+                        coverage_json TEXT
                     )
                 """)
 
@@ -574,6 +594,30 @@ class DatabaseManager:
                 await self.connection.rollback()
                 raise
 
+    async def record_scan_coverage(self, scan_id: int, coverage) -> None:
+        """Store coverage counters (attempted/succeeded/failed/skipped).
+
+        The record is validated/clipped by core.coverage; an invalid
+        record stores NULL, which reports read as "completeness
+        unknown" rather than as full coverage.
+        """
+        if not self.connection:
+            raise RuntimeError("Database not connected. Call connect() first.")
+        from core.coverage import clean_coverage
+        cleaned = clean_coverage(coverage)
+        payload = json.dumps(cleaned, sort_keys=True) if cleaned else None
+        async with self._write_lock:
+            try:
+                await self.connection.execute(
+                    "UPDATE scans SET coverage_json = ? WHERE id = ?",
+                    (payload, scan_id)
+                )
+                await self.connection.commit()
+            except Exception as e:
+                logger.error(f"Failed to record coverage for scan {scan_id}: {e}")
+                await self.connection.rollback()
+                raise
+
     async def update_scan_status(self, scan_id: int, status: str, end_time: Optional[str] = None) -> None:
         """
         Update the status and end time of a scan.
@@ -622,7 +666,7 @@ class DatabaseManager:
             cursor = await self.connection.execute(
                 """
                 SELECT id, target_range, status, start_time, end_time, cve_mode, online_status,
-                       hosts_probed, operator, scope_json, notes_json
+                       hosts_probed, operator, scope_json, notes_json, coverage_json
                 FROM scans
                 WHERE id = ?
                 """,
@@ -642,6 +686,7 @@ class DatabaseManager:
                     "operator": row[8],
                     "scope": _parse_scope_json(row[9]),
                     "notes": _parse_notes_json(row[10]),
+                    "coverage": _parse_coverage_json(row[11]),
                 }
             return None
         except Exception as e:

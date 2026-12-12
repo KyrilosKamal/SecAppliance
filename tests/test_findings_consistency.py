@@ -134,7 +134,7 @@ def test_two_hosts_with_445_count_twice(workdir):
 
     findings = build_findings([], [], ports, SIGNATURES)
 
-    port_findings = [f for f in findings if f["source"] == "port"]
+    port_findings = [f for f in findings if f["source"] == "exposure"]
     assert len(port_findings) == 2
 
 
@@ -143,7 +143,7 @@ def test_same_ip_port_title_twice_is_one_finding():
 
     findings = build_findings([], [], ports, SIGNATURES)
 
-    assert len([f for f in findings if f["source"] == "port"]) == 1
+    assert len([f for f in findings if f["source"] == "exposure"]) == 1
 
 
 def test_online_cves_do_not_change_total_breakdown_or_score(workdir):

@@ -130,7 +130,10 @@ def test_port_findings_carry_description_and_remediation():
 
     finding = _findings_for([_port("10.0.0.1", 445)])[0]
 
-    assert finding["description"] == signature["description"]
+    # RISK-01: signature text plus the exposure-only honesty suffix.
+    assert finding["description"].startswith(signature["description"])
+    assert "not verified" in finding["description"]
+    assert finding["source"] == "exposure"
     assert finding["remediation"] == signature["remediation"]
 
 
