@@ -20,7 +20,7 @@ from core.network_scanner import NetworkScanner, is_multi_host
 from utils.scope import build_scope, count_hosts, is_excluded, is_internal_target, parse_excludes
 from utils.rate_limit import make_limiter
 from core.web_scanner import WebScanner
-from core.report_generator import HTMLReportGenerator
+from core.report_generator import HTMLReportGenerator, findings_at_or_above
 from utils.logger import attach_file_handler, logger
 
 #: Single source of truth for the release version (also printed by --version).
@@ -183,6 +183,42 @@ def parse_ports(port_string: str) -> List[int]:
     return ports_list
 
 
+#: Report formats --format accepts; "all" expands to every format.
+OUTPUT_FORMATS = ("html", "json", "sarif")
+
+
+def parse_output_format(value: str) -> List[str]:
+    """Parse --format into the list of report formats to write.
+
+    Raises:
+        ValueError: For anything other than html/json/sarif/all (any case).
+    """
+    text = str(value).strip().lower() if value is not None else ""
+    if text == "all":
+        return list(OUTPUT_FORMATS)
+    if text in OUTPUT_FORMATS:
+        return [text]
+    raise ValueError(
+        f"invalid --format {value!r}: use html, json, sarif or all"
+    )
+
+
+def parse_fail_on(value: Optional[str]) -> Optional[str]:
+    """Parse --fail-on into a normalized severity, or None when unset.
+
+    Raises:
+        ValueError: For anything other than critical/high/medium/low.
+    """
+    if value is None:
+        return None
+    text = str(value).strip().upper()
+    if text in ("CRITICAL", "HIGH", "MEDIUM", "LOW"):
+        return text
+    raise ValueError(
+        f"invalid --fail-on {value!r}: use critical, high, medium or low"
+    )
+
+
 async def _store_limitations(db, scan_id, web_scanner) -> None:
     """Persist the checks the web scan could not run (never raises)."""
     notes = sorted(getattr(web_scanner, "limitations", None) or [])
@@ -258,6 +294,12 @@ def scan(
     operator: Optional[str] = typer.Option(
         None, "--operator", help="Name recorded in the report as the person who ran the scan. Defaults to the OS user."
     ),
+    output_format: str = typer.Option(
+        "html", "--format", help="Report format: html, json, sarif or all."
+    ),
+    fail_on: Optional[str] = typer.Option(
+        None, "--fail-on", help="Exit with code 2 after writing reports if any finding is at or above this severity: critical, high, medium or low."
+    ),
 ):
     """
     Scan a target network for vulnerabilities.
@@ -271,6 +313,15 @@ def scan(
     logger.setLevel(log_level)
     for handler in logger.handlers:
         handler.setLevel(log_level)
+
+    # Output format and fail-on threshold, validated before any filesystem
+    # access like every other argument.
+    try:
+        report_formats = parse_output_format(output_format)
+        fail_on_severity = parse_fail_on(fail_on)
+    except ValueError as exc:
+        console.print(f"[red]Error: {exc}[/red]")
+        raise typer.Exit(code=1)
 
     # Parse web ports. parse_ports prints a specific message and raises
     # typer.Exit itself, so this must not be wrapped: catching it here printed a
@@ -462,11 +513,15 @@ def scan(
             # duration reflects the actual scan time.
             await db.update_scan_status(scan_id, "completed")
 
-            # Generate report
+            # Generate report(s) in the requested format(s)
             console.print("[cyan]Generating report...[/cyan]")
             report_generator = HTMLReportGenerator(db, reports_dir=str(output_dir))
-            report_path = await report_generator.generate_report(scan_id)
-            console.print(f"[green]Report generated: {report_path}[/green]")
+            result = await report_generator.generate_reports(
+                scan_id, report_formats, tool_version=__version__
+            )
+            for fmt, report_path in result["paths"].items():
+                console.print(f"[green]{fmt.upper()} report generated: {report_path}[/green]")
+            return result["findings"]
 
         except Exception as e:
             logger.exception("Scan failed")
@@ -479,10 +534,22 @@ def scan(
 
     # Run the async function
     try:
-        asyncio.run(run_scan())
+        findings = asyncio.run(run_scan())
     except KeyboardInterrupt:
         console.print("\n[yellow]Scan cancelled by user.[/yellow]")
         sys.exit(0)
+
+    # --fail-on: reports are already written; exit 2 (distinct from the
+    # exit-1 usage/scan errors) when a finding meets the threshold, so CI
+    # can tell "scan ran and found problems" from "scan could not run".
+    if fail_on_severity:
+        matched = findings_at_or_above(findings or [], fail_on_severity)
+        if matched:
+            console.print(
+                f"[red]{len(matched)} finding(s) at or above "
+                f"{fail_on_severity} (--fail-on {fail_on_severity.lower()})[/red]"
+            )
+            sys.exit(2)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 import json
 import ipaddress
+import re
 import sys
 from pathlib import Path
 from datetime import datetime, timezone
@@ -62,6 +63,8 @@ def build_findings(vulnerabilities, cve_findings, port_data, signatures) -> list
             "port": row.get("port"),
             "title": row.get("title"),
             "severity": normalize_severity(row.get("severity")),
+            "description": row.get("description", ""),
+            "remediation": row.get("remediation", ""),
         })
 
     for row in cve_findings or []:
@@ -71,6 +74,8 @@ def build_findings(vulnerabilities, cve_findings, port_data, signatures) -> list
             "port": row.get("port"),
             "title": row.get("cve") or row.get("title"),
             "severity": normalize_severity(row.get("severity")),
+            "description": row.get("description", ""),
+            "remediation": row.get("remediation", ""),
         })
 
     # Port-exposure findings keep the signature text so the recommendation
@@ -130,7 +135,7 @@ def _target_sort_key(target: str):
 
 
 def build_recommendations(findings) -> list:
-    """Group port-exposure findings into one recommendation per title.
+    """Group findings into one recommendation per title.
 
     Args:
         findings: Output of :func:`build_findings`.
@@ -142,11 +147,13 @@ def build_recommendations(findings) -> list:
     """
     groups = {}
     for finding in findings or []:
-        if finding.get("source") != "port":
-            continue
-        key = (finding.get("title"), finding.get("severity"))
+        # Web titles embed the port ("... on Port 443/HTTPS"); group by the
+        # issue, not the port, so one card lists every affected target.
+        title = re.sub(r"\s+on\s+port\s+\d+(?:/\w+)?\s*$", "",
+                       str(finding.get("title") or ""), flags=re.IGNORECASE)
+        key = (title, finding.get("severity"))
         group = groups.setdefault(key, {
-            "title": finding.get("title"),
+            "title": title,
             "severity": finding.get("severity"),
             "description": finding.get("description", ""),
             "remediation": finding.get("remediation", ""),
@@ -175,6 +182,204 @@ def build_recommendations(findings) -> list:
             "extra_targets": len(targets) - len(kept),
         })
     return recommendations
+
+
+def findings_at_or_above(findings, threshold: str) -> list:
+    """Return findings whose severity is at or above ``threshold``.
+
+    Args:
+        findings: Output of :func:`build_findings`.
+        threshold: One of CRITICAL/HIGH/MEDIUM/LOW/INFO (any case).
+
+    Returns:
+        The matching findings, in their original order.
+    """
+    rank = {severity: index for index, severity in enumerate(_SEVERITIES)}
+    limit = rank[normalize_severity(threshold)]
+    return [
+        finding for finding in findings or []
+        if rank[normalize_severity(finding.get("severity"))] <= limit
+    ]
+
+
+def _hosts_inventory(template_data: dict) -> list:
+    """Hosts with their open ports nested, for the JSON report."""
+    ports_by_ip = {}
+    for port in template_data.get("ports") or []:
+        ports_by_ip.setdefault(port.get("ip_address"), []).append({
+            "port": port.get("port"),
+            "protocol": port.get("protocol"),
+            "service_name": port.get("service_name"),
+            "banner": port.get("banner"),
+        })
+    return [
+        {
+            "ip_address": host.get("ip_address"),
+            "hostname": host.get("hostname"),
+            "is_alive": host.get("is_alive"),
+            "open_ports_count": host.get("open_ports_count"),
+            "ports": ports_by_ip.get(host.get("ip_address"), []),
+        }
+        for host in template_data.get("hosts") or []
+    ]
+
+
+def build_json_report(template_data: dict, tool_version: str) -> dict:
+    """Build the versioned JSON report from the HTML template data.
+
+    The findings, totals, breakdown and risk score come from the same
+    template data the HTML report renders, so the formats can never
+    disagree. No credentials exist anywhere in the template data, so none
+    can leak into this report.
+    """
+    breakdown = template_data.get("vulnerability_breakdown") or {}
+    return {
+        "schema_version": 1,
+        "tool": {"name": "SecAppliance", "version": tool_version},
+        "generated_at": template_data.get("report_generated_date"),
+        "scan": {
+            "id": template_data.get("scan_id"),
+            "target": template_data.get("target_range"),
+            "operator": template_data.get("operator"),
+            "scope": template_data.get("scope_record"),
+            "start_time": template_data.get("scan_start_time"),
+            "end_time": template_data.get("scan_end_time"),
+            "duration": template_data.get("scan_duration"),
+            "status": template_data.get("scan_status"),
+            "cve_mode": template_data.get("cve_mode"),
+            "online_status": template_data.get("online_status"),
+        },
+        "summary": {
+            "hosts_total": template_data.get("total_hosts"),
+            "hosts_alive": template_data.get("total_hosts_alive"),
+            "hosts_probed": template_data.get("total_hosts_probed"),
+            "open_ports": template_data.get("total_open_ports"),
+            "total_findings": template_data.get("total_vulnerabilities"),
+            "severity_breakdown": {
+                severity: (breakdown.get(severity) or {}).get("count", 0)
+                for severity in _SEVERITIES
+            },
+            "risk_score": template_data.get("risk_score"),
+            "risk_grade": template_data.get("risk_grade"),
+            "risk_level": template_data.get("risk_level"),
+            "report_state": template_data.get("report_state"),
+            "online_cve_findings_count": template_data.get("online_cves_count"),
+        },
+        "findings": list(template_data.get("findings") or []),
+        "recommendations": list(template_data.get("recommendations") or []),
+        "offline_cve_findings": list(template_data.get("cve_findings") or []),
+        "online_cve_findings": list(template_data.get("online_cves") or []),
+        "scan_limitations": list(template_data.get("scan_notes") or []),
+        "collection_status": template_data.get("connection_status"),
+        "active_connections": list(template_data.get("active_connections") or []),
+        "derived_ports": list(template_data.get("derived_ports") or []),
+        "hosts": _hosts_inventory(template_data),
+    }
+
+
+#: SARIF result levels per severity bucket.
+_SARIF_LEVELS = {
+    "CRITICAL": "error",
+    "HIGH": "error",
+    "MEDIUM": "warning",
+    "LOW": "note",
+    "INFO": "note",
+}
+
+
+def _rule_id(title) -> str:
+    """Stable slug ruleId for a finding title, e.g. ``smb-exposure``.
+
+    Web finding titles embed the port ("... on Port 443/HTTPS"); that
+    suffix is stripped so the same issue on different ports is one rule.
+    """
+    text = re.sub(r"\s+on\s+port\s+\d+(?:/\w+)?\s*$", "",
+                  str(title or "finding"), flags=re.IGNORECASE)
+    slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    return slug or "finding"
+
+
+def build_sarif_report(template_data: dict, tool_version: str) -> dict:
+    """Build a SARIF 2.1.0 report from the HTML template data.
+
+    Network findings have no source file, so each result's location is the
+    affected ``ip:port`` as the artifactLocation URI, with no region (no
+    fabricated file paths or line numbers). Rules are deduplicated by
+    finding title; the severity travels in rule/result properties because
+    SARIF levels only have error/warning/note.
+    """
+    findings = list(template_data.get("findings") or [])
+
+    rules = []
+    seen_rules = {}
+    for finding in findings:
+        rule_id = _rule_id(finding.get("title"))
+        if rule_id in seen_rules:
+            continue
+        severity = normalize_severity(finding.get("severity"))
+        rule = {
+            "id": rule_id,
+            "name": re.sub(r"[^A-Za-z0-9]+", "", str(finding.get("title") or "Finding")),
+            "shortDescription": {"text": str(finding.get("title") or "Finding")},
+            "defaultConfiguration": {"level": _SARIF_LEVELS[severity]},
+            "properties": {"severity": severity, "source": finding.get("source")},
+        }
+        if finding.get("description"):
+            rule["fullDescription"] = {"text": finding["description"]}
+        if finding.get("remediation"):
+            rule["help"] = {"text": finding["remediation"]}
+        seen_rules[rule_id] = rule
+        rules.append(rule)
+
+    results = []
+    for finding in findings:
+        severity = normalize_severity(finding.get("severity"))
+        target = f"{finding.get('ip')}:{finding.get('port')}"
+        message = f"{finding.get('title')} on {target} ({severity})"
+        if finding.get("description"):
+            message += f": {finding['description']}"
+        results.append({
+            "ruleId": _rule_id(finding.get("title")),
+            "level": _SARIF_LEVELS[severity],
+            "message": {"text": message},
+            "locations": [{
+                "physicalLocation": {
+                    "artifactLocation": {"uri": target},
+                },
+                "logicalLocations": [{
+                    "name": target,
+                    "kind": "resource",
+                }],
+            }],
+            "properties": {
+                "severity": severity,
+                "source": finding.get("source"),
+                "ip": finding.get("ip"),
+                "port": finding.get("port"),
+            },
+        })
+
+    return {
+        "$schema": "https://json.schemastore.org/sarif-schema-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {
+                "driver": {
+                    "name": "SecAppliance",
+                    "version": tool_version,
+                    "informationUri": "https://github.com/KyrilosKamal/SecAppliance",
+                    "rules": rules,
+                },
+            },
+            "results": results,
+            "properties": {
+                "scanId": template_data.get("scan_id"),
+                "target": template_data.get("target_range"),
+                "operator": template_data.get("operator"),
+                "scanLimitations": list(template_data.get("scan_notes") or []),
+            },
+        }],
+    }
 
 
 class HTMLReportGenerator:
@@ -408,9 +613,11 @@ class HTMLReportGenerator:
             for v in vulns:
                 cve_findings.append({
                     "ip": port_info['ip_address'],
+                    "port": port_info['port'],
                     "service": f"{service} ({banner})",
                     "cve": v['cve'],
                     "severity": v['severity'],
+                    "description": v.get('description', ''),
                     "remediation": v['remediation']
                 })
 
@@ -430,7 +637,7 @@ class HTMLReportGenerator:
         findings = build_findings(flat_vulnerabilities, cve_findings, port_data, self.signatures)
         total_vulnerabilities = len(findings)
 
-        # Recommendations are a grouped view of the port findings; they neither
+        # Recommendations are a grouped view of the findings; they neither
         # add to the total nor change the risk score.
         recommendations = build_recommendations(findings)
 
@@ -546,6 +753,12 @@ class HTMLReportGenerator:
             "scan_id": scan_id,
             "operator": scan_data.get("operator") or "not recorded",
             "scope": scope_view,
+            # Raw scope record + timestamps + the findings list, for the
+            # JSON/SARIF builders (the HTML template ignores these keys).
+            "scope_record": raw_scope,
+            "scan_start_time": scan_data.get("start_time"),
+            "scan_end_time": scan_data.get("end_time"),
+            "findings": findings,
             "target_range": scan_data["target_range"],
             "scan_date": scan_data["start_time"][:10] if scan_data["start_time"] else "Unknown",
             "total_hosts": total_hosts,
@@ -589,6 +802,60 @@ class HTMLReportGenerator:
 
         return template_data
 
+    async def generate_reports(self, scan_id: int, formats,
+                               tool_version: str = "") -> dict:
+        """Generate reports in the requested formats from one data pass.
+
+        Args:
+            scan_id: The ID of the scan to generate reports for.
+            formats: Iterable containing any of "html", "json", "sarif".
+            tool_version: Version recorded in the JSON/SARIF reports.
+
+        Returns:
+            ``{"paths": {format: path}, "findings": findings}`` where every
+            file shares the ``Report_<scan_id>_<timestamp>`` stem and the
+            findings are the single list behind every format's totals.
+        """
+        try:
+            template_data = await self._prepare_template_data(scan_id)
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            stem = self.reports_dir / f"Report_{scan_id}_{timestamp}"
+            paths = {}
+
+            for fmt in formats:
+                if fmt == "html":
+                    # Read CSS content for embedding (dev and frozen alike)
+                    css_path = resource_path("reporting/templates/style.css")
+                    with open(css_path, "r", encoding="utf-8") as f:
+                        template_data["css_content"] = f.read()
+                    template = self.env.get_template("executive_report.html")
+                    content = template.render(**template_data)
+                    path = stem.with_suffix(".html")
+                    with open(path, "w", encoding="utf-8") as f:
+                        f.write(content)
+                elif fmt == "json":
+                    path = stem.with_suffix(".json")
+                    with open(path, "w", encoding="utf-8") as f:
+                        json.dump(build_json_report(template_data, tool_version),
+                                  f, indent=2)
+                        f.write("\n")
+                elif fmt == "sarif":
+                    path = stem.with_suffix(".sarif")
+                    with open(path, "w", encoding="utf-8") as f:
+                        json.dump(build_sarif_report(template_data, tool_version),
+                                  f, indent=2)
+                        f.write("\n")
+                else:
+                    raise ValueError(f"unknown report format: {fmt!r}")
+                paths[fmt] = str(path)
+                logger.info(f"{fmt.upper()} report generated: {path}")
+
+            return {"paths": paths, "findings": template_data["findings"]}
+
+        except Exception as e:
+            logger.error(f"Failed to generate report for scan {scan_id}: {e}")
+            raise
+
     async def generate_report(self, scan_id: int) -> str:
         """
         Generate an HTML report for the specified scan ID.
@@ -599,31 +866,5 @@ class HTMLReportGenerator:
         Returns:
             The file path of the generated HTML report.
         """
-        try:
-            # Prepare data for the template
-            template_data = await self._prepare_template_data(scan_id)
-
-            # Read CSS content for embedding (works both in dev and when frozen)
-            css_path = resource_path("reporting/templates/style.css")
-            with open(css_path, "r", encoding="utf-8") as f:
-                css_content = f.read()
-
-            # Add CSS content to template data
-            template_data["css_content"] = css_content
-
-            # Load and render the template
-            template = self.env.get_template("executive_report.html")
-            html_content = template.render(**template_data)
-
-            # Define output file path
-            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            html_path = self.reports_dir / f"Report_{scan_id}_{timestamp}.html"
-
-            with open(html_path, "w", encoding="utf-8") as f:
-                f.write(html_content)
-            logger.info(f"HTML report generated: {html_path}")
-            return str(html_path)
-
-        except Exception as e:
-            logger.error(f"Failed to generate report for scan {scan_id}: {e}")
-            raise
+        result = await self.generate_reports(scan_id, ["html"])
+        return result["paths"]["html"]

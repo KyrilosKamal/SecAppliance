@@ -4,7 +4,7 @@
 
 [![Python Version](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-533%20passing-brightgreen)](#development-and-testing)
+[![Tests](https://img.shields.io/badge/tests-567%20passing-brightgreen)](#development-and-testing)
 
 SecAppliance is an asynchronous network security scanner designed for authorized vulnerability assessments.
 
@@ -29,6 +29,7 @@ It discovers live hosts, scans ports, grabs service banners, checks web services
 - [Data Storage](#data-storage)
 - [CVE Data Sources](#cve-data-sources)
 - [Executive Reports](#executive-reports)
+- [Output Formats](#output-formats)
 - [Project Architecture](#project-architecture)
 - [Development and Testing](#development-and-testing)
 - [Releases](#releases)
@@ -232,6 +233,8 @@ From a source checkout without installing, `python main.py [OPTIONS]` is equival
 | `--i-have-authorization` | bool | Attest authorization for scanning targets outside internal ranges | False |
 | `--rate` | float | Maximum new outbound connection attempts per second across the run | `0` (unlimited) |
 | `--operator` | str | Operator name recorded in the report | Current OS user |
+| `--format` | `html` \| `json` \| `sarif` \| `all` | Report format(s) to write | `html` |
+| `--fail-on` | `critical` \| `high` \| `medium` \| `low` | Exit with code 2 after writing reports if any finding is at or above this severity | None |
 | `--version` | bool | Print the SecAppliance version and exit | False |
 
 ---
@@ -290,6 +293,17 @@ Hostname checks only run when the target is specified by hostname.
 ```bash
 python main.py -t www.example.org -p 443 -w 443 --i-have-authorization
 ```
+
+### 8. Machine-readable output with a CI gate
+
+```bash
+python main.py -t 192.168.1.0/24 --offline --format all --fail-on high
+```
+
+Writes the HTML, JSON and SARIF reports, then exits with code 2 if any
+finding is HIGH or CRITICAL (exit 0 otherwise, exit 1 for usage/scan
+errors), so a CI job can tell "scan ran and found problems" from "scan
+could not run".
 
 ---
 
@@ -426,6 +440,40 @@ Authenticated collection results can include:
 
 ---
 
+## Output Formats
+
+`--format` selects which reports are written to the output directory
+(default `html`, exactly as before). `all` writes every format with the
+same `Report_<scan_id>_<timestamp>` stem:
+
+| Format | File | Contents |
+|---|---|---|
+| `html` | `Report_<id>_<timestamp>.html` | Executive report described above |
+| `json` | `Report_<id>_<timestamp>.json` | Versioned (`schema_version: 1`) machine-readable report |
+| `sarif` | `Report_<id>_<timestamp>.sarif` | SARIF 2.1.0 for GitHub code scanning / CI dashboards |
+
+All formats are built from the same findings list, so totals, severity
+breakdown and risk score always agree. No format contains credentials.
+
+**JSON** carries the scan metadata (id, target, operator, recorded scope,
+start/end, status), a summary (hosts alive/probed, open ports, total
+findings, severity breakdown, risk score/grade), the findings,
+recommendations, offline and online CVE findings, scan limitations,
+collection status, and the hosts/ports inventory.
+
+**SARIF** maps each finding title to a deduplicated rule (stable slug
+`ruleId`, severity in rule/result properties) and each finding to a
+result: CRITICAL/HIGH → `error`, MEDIUM → `warning`, LOW/INFO → `note`.
+Network findings have no source file, so the result location is the
+affected `ip:port` as the artifact URI, with no fabricated file path or
+line number. Scan limitations travel in the run properties.
+
+**`--fail-on <severity>`** works with every format: after the reports are
+written, the process exits with code **2** if any finding is at or above
+the threshold, and 0 otherwise.
+
+---
+
 ## Project Architecture
 
 ```text
@@ -453,7 +501,7 @@ SecAppliance/
 ├── utils/                       # Logger, network utilities, scope,
 │                                # rate limiting
 │
-├── tests/                       # Offline pytest suite (533 tests)
+├── tests/                       # Offline pytest suite (567 tests)
 │
 ├── docs/
 │   ├── REVIEW_FIXES.md          # Engineering log
@@ -489,7 +537,7 @@ pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest -q
 ```
 
-The test suite contains 533 tests and runs offline without requiring a live network.
+The test suite contains 567 tests and runs offline without requiring a live network.
 
 ### Smoke Tests
 

@@ -109,12 +109,20 @@ def test_unparseable_ip_sorts_after_real_addresses():
     assert group["targets"] == ["10.0.0.5:445", "example.host:445"]
 
 
-def test_web_and_cve_findings_create_no_cards():
+def test_web_and_cve_findings_create_cards():
+    """Regression: recommendations used to cover port findings only, so a
+    scan with web/CVE findings showed "No specific recommendations"."""
     web = [{"ip_address": "10.0.0.1", "port": 80, "title": "Missing Header",
-            "severity": "HIGH"}]
-    cve = [{"ip": "10.0.0.1", "cve": "CVE-2016-6210", "severity": "MEDIUM"}]
+            "severity": "HIGH", "description": "d", "remediation": "r"}]
+    cve = [{"ip": "10.0.0.1", "port": 22, "cve": "CVE-2016-6210",
+            "severity": "MEDIUM", "description": "d2", "remediation": "r2"}]
 
-    assert build_recommendations(_findings_for([], web=web, cves=cve)) == []
+    groups = build_recommendations(_findings_for([], web=web, cves=cve))
+
+    assert [g["title"] for g in groups] == ["Missing Header", "CVE-2016-6210"]
+    assert groups[0]["targets"] == ["10.0.0.1:80"]
+    assert groups[1]["targets"] == ["10.0.0.1:22"]
+    assert groups[1]["remediation"] == "r2"
 
 
 def test_port_findings_carry_description_and_remediation():

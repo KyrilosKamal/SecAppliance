@@ -870,7 +870,7 @@ html, body {
                     <tbody>
                         
                         <tr>
-                            <td>35045</td>
+                            <td>34157</td>
                             <td>TCP</td>
                             <td>unknown</td>
                             <td>Open</td>
@@ -878,7 +878,7 @@ html, body {
                         </tr>
                         
                         <tr>
-                            <td>38133</td>
+                            <td>41003</td>
                             <td>TCP</td>
                             <td>SSH</td>
                             <td>Open</td>
@@ -895,7 +895,69 @@ html, body {
         <section class="recommendations">
             <h2 class="section-title">Security Recommendations & Remediation</h2>
             
-            <p>No specific recommendations identified based on current findings.</p>
+            <div class="findings-container">
+                
+                <div class="finding-card">
+                    <div class="finding-header">
+                        <h3 class="finding-title">SSL Certificate Expired</h3>
+                        <div class="finding-meta">
+                            <span class="severity-tag high">HIGH</span>
+                        </div>
+                    </div>
+                    <div class="finding-body">
+                        <p>SSL certificate has expired and is no longer valid. (certificate expired on 2026-12-07, 5 days ago).</p>
+                        <p><strong>Remediation:</strong> Renew the SSL certificate immediately.</p>
+                        <p><strong>Affected targets (1):</strong></p>
+                        <ul class="target-list">
+                            
+                            <li>127.0.0.1:34157</li>
+                            
+                            
+                        </ul>
+                    </div>
+                </div>
+                
+                <div class="finding-card">
+                    <div class="finding-header">
+                        <h3 class="finding-title">CVE-2016-6210</h3>
+                        <div class="finding-meta">
+                            <span class="severity-tag medium">MEDIUM</span>
+                        </div>
+                    </div>
+                    <div class="finding-body">
+                        <p>OpenSSH 7.2p2 is susceptible to user enumeration vulnerabilities.</p>
+                        <p><strong>Remediation:</strong> Update to OpenSSH 7.3 or later.</p>
+                        <p><strong>Affected targets (1):</strong></p>
+                        <ul class="target-list">
+                            
+                            <li>127.0.0.1:41003</li>
+                            
+                            
+                        </ul>
+                    </div>
+                </div>
+                
+                <div class="finding-card">
+                    <div class="finding-header">
+                        <h3 class="finding-title">Self-Signed SSL Certificate</h3>
+                        <div class="finding-meta">
+                            <span class="severity-tag medium">MEDIUM</span>
+                        </div>
+                    </div>
+                    <div class="finding-body">
+                        <p>The SSL certificate is self-signed, which is not trusted by browsers. (certificate expired on 2026-12-07, 5 days ago).</p>
+                        <p><strong>Remediation:</strong> Replace the self-signed certificate with one from a trusted Certificate Authority.</p>
+                        <p><strong>Affected targets (1):</strong></p>
+                        <ul class="target-list">
+                            
+                            <li>127.0.0.1:34157</li>
+                            
+                            
+                        </ul>
+                    </div>
+                </div>
+                
+            </div>
             
         </section>
 
@@ -958,10 +1020,10 @@ html, body {
                 <div class="finding-card">
                     <!-- Header Bar per Finding -->
                     <div class="finding-header">
-                        <h3 class="finding-title">SSL Certificate Expired on Port 35045/HTTPS</h3>
+                        <h3 class="finding-title">SSL Certificate Expired on Port 34157/HTTPS</h3>
                         <div class="finding-meta">
                             <span class="severity-tag high">High</span>
-                            <span class="finding-target">127.0.0.1:35045/HTTPS</span>
+                            <span class="finding-target">127.0.0.1:34157/HTTPS</span>
                         </div>
                     </div>
                     <div class="finding-body">
@@ -1001,10 +1063,10 @@ html, body {
                 <div class="finding-card">
                     <!-- Header Bar per Finding -->
                     <div class="finding-header">
-                        <h3 class="finding-title">Self-Signed SSL Certificate on Port 35045/HTTPS</h3>
+                        <h3 class="finding-title">Self-Signed SSL Certificate on Port 34157/HTTPS</h3>
                         <div class="finding-meta">
                             <span class="severity-tag medium">Medium</span>
-                            <span class="finding-target">127.0.0.1:35045/HTTPS</span>
+                            <span class="finding-target">127.0.0.1:34157/HTTPS</span>
                         </div>
                     </div>
                     <div class="finding-body">
@@ -1088,8 +1150,23 @@ html, body {
                         
                         <tr>
                             <td>127.0.0.1</td>
-                            <td>127.0.0.1:38133</td>
-                            <td>127.0.0.1:49764</td>
+                            <td>127.0.0.1:41003</td>
+                            <td>N/A</td>
+                            <td>
+                                <span class="classification-n-a">
+                                    N/A
+                                </span>
+                            </td>
+                            <td>17988</td>
+                            <td>python</td>
+                            <td>LISTEN</td>
+                            <td>2026-12-12T17:04:44.679028+00:00</td>
+                        </tr>
+                        
+                        <tr>
+                            <td>127.0.0.1</td>
+                            <td>127.0.0.1:41003</td>
+                            <td>127.0.0.1:46972</td>
                             <td>
                                 <span class="classification-lan">
                                     LAN
@@ -1098,37 +1175,22 @@ html, body {
                             <td>N/A</td>
                             <td>Unknown</td>
                             <td>TIME_WAIT</td>
-                            <td>2026-12-12T16:29:13.077405+00:00</td>
+                            <td>2026-12-12T17:04:44.679028+00:00</td>
                         </tr>
                         
                         <tr>
                             <td>127.0.0.1</td>
-                            <td>127.0.0.1:35045</td>
+                            <td>127.0.0.1:34157</td>
                             <td>N/A</td>
                             <td>
                                 <span class="classification-n-a">
                                     N/A
                                 </span>
                             </td>
-                            <td>7148</td>
+                            <td>17988</td>
                             <td>python</td>
                             <td>LISTEN</td>
-                            <td>2026-12-12T16:29:13.077405+00:00</td>
-                        </tr>
-                        
-                        <tr>
-                            <td>127.0.0.1</td>
-                            <td>127.0.0.1:38133</td>
-                            <td>N/A</td>
-                            <td>
-                                <span class="classification-n-a">
-                                    N/A
-                                </span>
-                            </td>
-                            <td>7148</td>
-                            <td>python</td>
-                            <td>LISTEN</td>
-                            <td>2026-12-12T16:29:13.077405+00:00</td>
+                            <td>2026-12-12T17:04:44.679028+00:00</td>
                         </tr>
                         
                     </tbody>
@@ -1153,7 +1215,7 @@ html, body {
             <div class="footer-content">
                 <span class="footer-left">CONFIDENTIAL - SECAPPLIANCE SECURITY ASSESSMENT</span>
                 <span class="footer-center">Page <span class="page-number"></span> of <span class="total-pages"></span></span>
-                <span class="footer-right">Scan ID: 1 | Generated: 2026-12-12 16:29:13</span>
+                <span class="footer-right">Scan ID: 1 | Generated: 2026-12-12 17:04:44</span>
             </div>
         </footer>
     </div>
