@@ -1254,3 +1254,17 @@ Phase A/B integration tests still pass. Suite 735 -> 774.
 - Tests first (13 failing), then 12 regression + 1 integration
   (loopback range, ephemeral web port discovered via union, estimate
   printed, formats agree). 787 total.
+
+## Final sync (branch `docs/final-sync-audit-phases`)
+
+All `.md` files and the website were re-checked against the code:
+test counts 787 everywhere (README badge/tree/development section,
+website meta/hero/stats), Phase A–D entries complete in the
+CHANGELOG Unreleased section (reordered C before D), TODO phase
+state current, SECURITY.md already rewritten in Phase C.
+`docs/sample-report.html` regenerated from a synthetic loopback
+seed so it shows the completeness line, exposure subtotal and
+static web-coverage note; `docs/report-screenshot.png` still shows
+the previous report layout (regenerate from the new sample when
+convenient). Full suite + ruff + mypy + integration A+B+C+D +
+clean-venv loopback smoke re-run on this branch.

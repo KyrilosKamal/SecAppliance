@@ -767,7 +767,7 @@ html, body {
                         </div>
                         <div class="meta-item">
                             <span class="meta-label">Operator:</span>
-                            <span class="meta-value">A. Analyst</span>
+                            <span class="meta-value">sample</span>
                         </div>
                     </div>
                 </div>
@@ -778,19 +778,7 @@ html, body {
         <section class="ports-details">
             <h2 class="section-title">Scope</h2>
             
-            <table class="traffic-table">
-                <tbody>
-                    <tr><th>Target</th><td>127.0.0.1</td></tr>
-                    <tr><th>Excluded</th><td>none</td></tr>
-                    <tr><th>Max hosts</th><td>unlimited</td></tr>
-                    <tr><th>Rate</th><td>unlimited</td></tr>
-                    <tr><th>Discovery</th><td>On</td></tr>
-                    <tr><th>Offline mode</th><td>Yes</td></tr>
-                    <tr><th>Credentialed</th><td>No</td></tr>
-                    <tr><th>Authorization attested</th><td>No</td></tr>
-                    <tr><th>Insecure options used</th><td>None</td></tr>
-                </tbody>
-            </table>
+            <p class="no-traffic-text">Scope not recorded for this scan.</p>
             
         </section>
 
@@ -804,9 +792,11 @@ html, body {
                         <div class="risk-level">Risk Level</div>
                         <div class="risk-gauge">
                             <div class="gauge-track">
-                                <div class="gauge-fill" style="width: 24%;"></div>
+                                <div class="gauge-fill" style="width: 25%;"></div>
                             </div>
-                            <div class="gauge-label">Risk Score: 24/100</div>
+                            <div class="gauge-label">Risk Score: 25/100</div>
+                            <div class="gauge-label completeness">Coverage (complete): 1 probed, 1 alive; host scans 1/1 succeeded (0 failed, 0 skipped); web assessments 1/1 succeeded (0 failed, 0 skipped); 0 skipped/not-testable; completeness 100% of attempted assessments (offline CVE mode). The risk score is unchanged by failures and covers only what was actually assessed.</div>
+                            <div class="gauge-label">Port-exposure findings (source: exposure): 1 of 4 total (Critical 0, High 1, Medium 0, Low 0, Info 0). Exposure means the port was reachable; protocol configuration was not verified.</div>
                         </div>
                     </div>
                 </div>
@@ -828,25 +818,25 @@ html, body {
                 <div class="kpi-divider"></div>
                 <div class="kpi-item">
                     <div class="kpi-icon ports">🔌</div>
-                    <div class="kpi-value">2</div>
+                    <div class="kpi-value">3</div>
                     <div class="kpi-label">Open Ports</div>
                 </div>
                 <div class="kpi-divider"></div>
                 <div class="kpi-item">
                     <div class="kpi-icon vulns">⚠️</div>
-                    <div class="kpi-value">3</div>
+                    <div class="kpi-value">4</div>
                     <div class="kpi-label">Total Vulnerabilities</div>
                 </div>
                 <div class="kpi-divider"></div>
                 <div class="kpi-item">
                     <div class="kpi-icon online-cves">🌐</div>
                     <div class="kpi-value">0</div>
-                    <div class="kpi-label">Online CVEs (CIRCL)</div>
+                    <div class="kpi-label">Online CVEs confirmed (CIRCL)</div>
                 </div>
                 <div class="kpi-divider"></div>
                 <div class="kpi-item">
                     <div class="kpi-icon duration">⏱</div>
-                    <div class="kpi-value">00:02</div>
+                    <div class="kpi-value">00:00</div>
                     <div class="kpi-label">Scan Duration</div>
                 </div>
             </div>
@@ -870,17 +860,25 @@ html, body {
                     <tbody>
                         
                         <tr>
-                            <td>33535</td>
+                            <td>22</td>
                             <td>TCP</td>
-                            <td>unknown</td>
+                            <td>SSH</td>
                             <td>Open</td>
                             <td>127.0.0.1</td>
                         </tr>
                         
                         <tr>
-                            <td>36635</td>
+                            <td>445</td>
                             <td>TCP</td>
-                            <td>SSH</td>
+                            <td>SMB</td>
+                            <td>Open</td>
+                            <td>127.0.0.1</td>
+                        </tr>
+                        
+                        <tr>
+                            <td>8080</td>
+                            <td>TCP</td>
+                            <td>HTTP</td>
                             <td>Open</td>
                             <td>127.0.0.1</td>
                         </tr>
@@ -899,18 +897,18 @@ html, body {
                 
                 <div class="finding-card">
                     <div class="finding-header">
-                        <h3 class="finding-title">SSL Certificate Expired</h3>
+                        <h3 class="finding-title">SMB Exposure</h3>
                         <div class="finding-meta">
                             <span class="severity-tag high">HIGH</span>
                         </div>
                     </div>
                     <div class="finding-body">
-                        <p>SSL certificate has expired and is no longer valid. (certificate expired on 2026-12-07, 5 days ago).</p>
-                        <p><strong>Remediation:</strong> Renew the SSL certificate immediately.</p>
+                        <p>SMB (Server Message Block) service is exposed, which is often targeted by ransomware and lateral movement attacks. Exposure only: the port was reachable; protocol configuration (for example SMB dialect or RDP NLA) was not verified.</p>
+                        <p><strong>Remediation:</strong> Block SMB (port 445) from untrusted networks and ensure SMBv1 is disabled. Use a firewall to restrict access to trusted networks only.</p>
                         <p><strong>Affected targets (1):</strong></p>
                         <ul class="target-list">
                             
-                            <li>127.0.0.1:33535</li>
+                            <li>127.0.0.1:445</li>
                             
                             
                         </ul>
@@ -930,7 +928,7 @@ html, body {
                         <p><strong>Affected targets (1):</strong></p>
                         <ul class="target-list">
                             
-                            <li>127.0.0.1:36635</li>
+                            <li>127.0.0.1:22</li>
                             
                             
                         </ul>
@@ -939,18 +937,38 @@ html, body {
                 
                 <div class="finding-card">
                     <div class="finding-header">
-                        <h3 class="finding-title">Self-Signed SSL Certificate</h3>
+                        <h3 class="finding-title">Missing HSTS Header</h3>
                         <div class="finding-meta">
                             <span class="severity-tag medium">MEDIUM</span>
                         </div>
                     </div>
                     <div class="finding-body">
-                        <p>The SSL certificate is self-signed, which is not trusted by browsers. (certificate expired on 2026-12-07, 5 days ago).</p>
-                        <p><strong>Remediation:</strong> Replace the self-signed certificate with one from a trusted Certificate Authority.</p>
+                        <p>Strict-Transport-Security header is missing.</p>
+                        <p><strong>Remediation:</strong> Add Strict-Transport-Security with a long max-age.</p>
                         <p><strong>Affected targets (1):</strong></p>
                         <ul class="target-list">
                             
-                            <li>127.0.0.1:33535</li>
+                            <li>127.0.0.1:8080</li>
+                            
+                            
+                        </ul>
+                    </div>
+                </div>
+                
+                <div class="finding-card">
+                    <div class="finding-header">
+                        <h3 class="finding-title">Server Version Disclosure</h3>
+                        <div class="finding-meta">
+                            <span class="severity-tag low">LOW</span>
+                        </div>
+                    </div>
+                    <div class="finding-body">
+                        <p>Server header discloses nginx/1.18.0.</p>
+                        <p><strong>Remediation:</strong> Suppress version details in the Server header.</p>
+                        <p><strong>Affected targets (1):</strong></p>
+                        <ul class="target-list">
+                            
+                            <li>127.0.0.1:8080</li>
                             
                             
                         </ul>
@@ -1002,7 +1020,7 @@ html, body {
         <section class="cve-details">
             <h2 class="section-title">Online CVE Findings (CIRCL)</h2>
             <p class="no-traffic-text">Product and version matches resolved online against the CIRCL Vulnerability-Lookup API. This is an additional layer; the offline signature mapping above remains authoritative.</p>
-            <p class="no-traffic-text">Online CVE matches are shown for context and are not included in the risk score or vulnerability totals.</p>
+            <p class="no-traffic-text">Online CVE matches are shown for context and are not included in the risk score or vulnerability totals. The Online CVEs KPI counts confirmed version matches only; product-only matches are informational (the record carried no machine-readable version data) and are counted separately.</p>
             
             <div class="no-traffic-container">
                 <p class="no-traffic-text"><strong>Offline mode.</strong> Online CVE/KEV/EPSS sources were not queried for this scan (the v3.0.0 default), so no banner data left the machine. Findings above come from the local signature database only; absence of online findings is not a clean result. Pass --online to enable enrichment.</p>
@@ -1023,10 +1041,10 @@ html, body {
                 <div class="finding-card">
                     <!-- Header Bar per Finding -->
                     <div class="finding-header">
-                        <h3 class="finding-title">SSL Certificate Expired on Port 33535/HTTPS</h3>
+                        <h3 class="finding-title">Missing HSTS Header</h3>
                         <div class="finding-meta">
-                            <span class="severity-tag high">High</span>
-                            <span class="finding-target">127.0.0.1:33535/HTTPS</span>
+                            <span class="severity-tag medium">MEDIUM</span>
+                            <span class="finding-target">127.0.0.1:8080/TCP</span>
                         </div>
                     </div>
                     <div class="finding-body">
@@ -1034,56 +1052,13 @@ html, body {
                         <div class="finding-details">
                             <div class="detail-column left">
                                 <h4>Vulnerability Overview</h4>
-                                <p>SSL certificate has expired and is no longer valid. (certificate expired on 2026-12-07, 5 days ago).</p>
+                                <p>Strict-Transport-Security header is missing.</p>
                                 <h4>Impact</h4>
                                 <p>This vulnerability could allow an attacker to compromise the confidentiality, integrity, or availability of the affected system.</p>
                             </div>
                             <div class="detail-column right">
                                 <h4>Technical Remediation</h4>
-                                <p>Renew the SSL certificate immediately.</p>
-                                <h4>Actionable Steps</h4>
-                                <ol class="action-steps">
-                                    <li>Validate the finding through verification testing</li>
-                                    <li>Implement the recommended remediation steps</li>
-                                    <li>Perform rescan to confirm vulnerability resolution</li>
-                                    <li>Document resolution and update asset inventory</li>
-                                    <li>Schedule follow-up assessment within 90 days</li>
-                                </ol>
-                            </div>
-                        </div>
-                        <!-- Remediation Callout -->
-                        <div class="remediation-callout">
-                            <div class="callout-title">Remediation Priority & SLA</div>
-                            <div class="callout-text">
-                                
-                                <strong>High Priority (72-hour SLA)</strong>: Significant risk requiring resolution within 3 business days to maintain security posture.
-                                
-                            </div>
-                        </div>
-                    </div>
-                </div>
-                
-                <div class="finding-card">
-                    <!-- Header Bar per Finding -->
-                    <div class="finding-header">
-                        <h3 class="finding-title">Self-Signed SSL Certificate on Port 33535/HTTPS</h3>
-                        <div class="finding-meta">
-                            <span class="severity-tag medium">Medium</span>
-                            <span class="finding-target">127.0.0.1:33535/HTTPS</span>
-                        </div>
-                    </div>
-                    <div class="finding-body">
-                        <!-- Finding Detail Grid -->
-                        <div class="finding-details">
-                            <div class="detail-column left">
-                                <h4>Vulnerability Overview</h4>
-                                <p>The SSL certificate is self-signed, which is not trusted by browsers. (certificate expired on 2026-12-07, 5 days ago).</p>
-                                <h4>Impact</h4>
-                                <p>This vulnerability could allow an attacker to compromise the confidentiality, integrity, or availability of the affected system.</p>
-                            </div>
-                            <div class="detail-column right">
-                                <h4>Technical Remediation</h4>
-                                <p>Replace the self-signed certificate with one from a trusted Certificate Authority.</p>
+                                <p>Add Strict-Transport-Security with a long max-age.</p>
                                 <h4>Actionable Steps</h4>
                                 <ol class="action-steps">
                                     <li>Validate the finding through verification testing</li>
@@ -1106,6 +1081,49 @@ html, body {
                     </div>
                 </div>
                 
+                <div class="finding-card">
+                    <!-- Header Bar per Finding -->
+                    <div class="finding-header">
+                        <h3 class="finding-title">Server Version Disclosure</h3>
+                        <div class="finding-meta">
+                            <span class="severity-tag low">LOW</span>
+                            <span class="finding-target">127.0.0.1:8080/TCP</span>
+                        </div>
+                    </div>
+                    <div class="finding-body">
+                        <!-- Finding Detail Grid -->
+                        <div class="finding-details">
+                            <div class="detail-column left">
+                                <h4>Vulnerability Overview</h4>
+                                <p>Server header discloses nginx/1.18.0.</p>
+                                <h4>Impact</h4>
+                                <p>This vulnerability could allow an attacker to compromise the confidentiality, integrity, or availability of the affected system.</p>
+                            </div>
+                            <div class="detail-column right">
+                                <h4>Technical Remediation</h4>
+                                <p>Suppress version details in the Server header.</p>
+                                <h4>Actionable Steps</h4>
+                                <ol class="action-steps">
+                                    <li>Validate the finding through verification testing</li>
+                                    <li>Implement the recommended remediation steps</li>
+                                    <li>Perform rescan to confirm vulnerability resolution</li>
+                                    <li>Document resolution and update asset inventory</li>
+                                    <li>Schedule follow-up assessment within 90 days</li>
+                                </ol>
+                            </div>
+                        </div>
+                        <!-- Remediation Callout -->
+                        <div class="remediation-callout">
+                            <div class="callout-title">Remediation Priority & SLA</div>
+                            <div class="callout-text">
+                                
+                                <strong>Low Priority (90-day SLA)</strong>: Low risk requiring resolution during next maintenance window or quarterly review.
+                                
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                
                 
             </div>
         </section>
@@ -1117,17 +1135,7 @@ html, body {
             <p class="no-traffic-text">These checks could not run or were not performed. Missing findings for them are not evidence that the hosts are secure.</p>
             <ul class="limitations-list">
                 
-                <li>Cipher group 3DES is not testable on this machine.</li>
-                
-                <li>Cipher group DES is not testable on this machine.</li>
-                
-                <li>Cipher group EXPORT is not testable on this machine.</li>
-                
-                <li>Cipher group RC4 is not testable on this machine.</li>
-                
-                <li>Online CVE/KEV/EPSS sources were not queried (offline default); pass --online to enable them. Absence of online findings is not a clean result.</li>
-                
-                <li>SSLv3 and TLS 1.3 cipher suites are not tested.</li>
+                <li>Web coverage is static/configuration only (security headers, TLS certificate/protocol/cipher configuration, Server disclosure). Not tested: SQL injection, XSS, authentication bypass, SSRF, file upload, business logic, and API/DAST active exploitation.</li>
                 
             </ul>
         </section>
@@ -1137,69 +1145,14 @@ html, body {
         <section class="traffic-details">
             <h2 class="section-title">Active Traffic & Socket Mapping</h2>
             
-            <div class="traffic-container">
-                <table class="traffic-table">
-                    <thead>
-                        <tr>
-                            <th>Host</th>
-                            <th>Local Address</th>
-                            <th>Remote Address</th>
-                            <th>Classification</th>
-                            <th>Process ID</th>
-                            <th>Process Name</th>
-                            <th>Status</th>
-                            <th>Timestamp</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        
-                        <tr>
-                            <td>127.0.0.1</td>
-                            <td>127.0.0.1:36635</td>
-                            <td>127.0.0.1:33712</td>
-                            <td>
-                                <span class="classification-lan">
-                                    LAN
-                                </span>
-                            </td>
-                            <td>N/A</td>
-                            <td>Unknown</td>
-                            <td>TIME_WAIT</td>
-                            <td>2026-12-12T18:05:36.388364+00:00</td>
-                        </tr>
-                        
-                        <tr>
-                            <td>127.0.0.1</td>
-                            <td>127.0.0.1:33535</td>
-                            <td>N/A</td>
-                            <td>
-                                <span class="classification-n-a">
-                                    N/A
-                                </span>
-                            </td>
-                            <td>30269</td>
-                            <td>python</td>
-                            <td>LISTEN</td>
-                            <td>2026-12-12T18:05:36.388364+00:00</td>
-                        </tr>
-                        
-                        <tr>
-                            <td>127.0.0.1</td>
-                            <td>127.0.0.1:36635</td>
-                            <td>N/A</td>
-                            <td>
-                                <span class="classification-n-a">
-                                    N/A
-                                </span>
-                            </td>
-                            <td>30269</td>
-                            <td>python</td>
-                            <td>LISTEN</td>
-                            <td>2026-12-12T18:05:36.388364+00:00</td>
-                        </tr>
-                        
-                    </tbody>
-                </table>
+            <div class="no-traffic-container">
+                <div class="no-traffic-icon">⚠️</div>
+                <p class="no-traffic-title">Connection Mapping Unavailable</p>
+                <p class="no-traffic-text">
+                    
+                        No active connections detected.
+                    
+                </p>
             </div>
             
         </section>
@@ -1220,7 +1173,7 @@ html, body {
             <div class="footer-content">
                 <span class="footer-left">CONFIDENTIAL - SECAPPLIANCE SECURITY ASSESSMENT</span>
                 <span class="footer-center">Page <span class="page-number"></span> of <span class="total-pages"></span></span>
-                <span class="footer-right">Scan ID: 1 | Generated: 2026-12-12 18:05:36</span>
+                <span class="footer-right">Scan ID: 1 | Generated: 2026-12-12 21:23:08</span>
             </div>
         </footer>
     </div>
