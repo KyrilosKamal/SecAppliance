@@ -7,6 +7,18 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
 
 ## [Unreleased]
 
+## [3.1.1] - 2026-12-13
+
+### Fixed
+- **Closed web ports no longer mark scans partial.** aiohttp wraps a
+  refused connection in `ClientConnectorError`, so the bare
+  `ConnectionRefusedError` skip handler never fired and any scan with a
+  closed uncovered web port (8080/8443) was reported `partial` with
+  web failures. A refused connection proves no web service is there:
+  it is now recorded as skipped (still stated in limitations), while
+  other connector errors remain failures. Found in the v3.1.0
+  post-release install smoke. 2 regression tests (789 total).
+
 ## [3.1.0] - 2026-12-12
 
 ### Added

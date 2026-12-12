@@ -6,7 +6,7 @@
 
 [![Python Version](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-787%20passing-brightgreen)](#development-and-testing)
+[![Tests](https://img.shields.io/badge/tests-789%20passing-brightgreen)](#development-and-testing)
 
 SecAppliance is an asynchronous network security scanner designed for authorized vulnerability assessments.
 
@@ -539,7 +539,7 @@ SecAppliance/
 ├── utils/                       # Logger, network utilities, scope,
 │                                # rate limiting
 │
-├── tests/                       # Offline pytest suite (787 tests)
+├── tests/                       # Offline pytest suite (789 tests)
 │
 ├── docs/
 │   ├── REVIEW_FIXES.md          # Engineering log
@@ -575,7 +575,7 @@ pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest -q
 ```
 
-The test suite contains 787 tests and runs offline without requiring a live network.
+The test suite contains 789 tests and runs offline without requiring a live network.
 
 ### Smoke Tests
 
@@ -605,9 +605,9 @@ For development guidelines and verification details, see:
 
 See [CHANGELOG.md](CHANGELOG.md) for the complete release history.
 
-**Latest documented release: 3.1.0**
+**Latest documented release: 3.1.1**
 
-Version 3.1.0 is the audit-hardening release: partial-scan tracking with a completeness line beside the risk gauge, structured credentialed collection, exposure-labelled findings, scope-enforced redirects and hostname pinning, detection-correctness fixes, signature validation, `--discovery-ports` with web-port union, overlapping-target deduplication, a workload preflight gate, and IPv6 display bracketing. Online CVE lookup remains opt-in (`--online`, since 3.0.0); a default scan makes zero external calls. See [docs/release-notes-v3.1.0.md](docs/release-notes-v3.1.0.md).
+Version 3.1.1 is a patch on the 3.1.0 audit-hardening release: a closed uncovered web port (8080/8443) is now recorded as skipped instead of a web failure, so ordinary scans are no longer marked `partial` for ports where no web service listens. Version 3.1.0 added partial-scan tracking with a completeness line beside the risk gauge, structured credentialed collection, exposure-labelled findings, scope-enforced redirects and hostname pinning, detection-correctness fixes, signature validation, `--discovery-ports` with web-port union, overlapping-target deduplication, a workload preflight gate, and IPv6 display bracketing. Online CVE lookup remains opt-in (`--online`, since 3.0.0); a default scan makes zero external calls. See [docs/release-notes-v3.1.1.md](docs/release-notes-v3.1.1.md).
 
 ---
 
