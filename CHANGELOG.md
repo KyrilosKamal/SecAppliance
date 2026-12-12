@@ -1,0 +1,164 @@
+# Changelog
+
+All notable changes to SecAppliance are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/). Engineering detail (problem, fix and
+how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md).
+
+## [2.6.0] - 2026-12-12
+
+TLS hardening release. All changes are additive: existing commands keep working
+and existing databases are migrated (and backed up) automatically.
+
+### Added
+- **`SECAPPLIANCE_DATA_DIR`** selects the data directory (database, log, migration
+  backups). It wins over the platform location; `~` and relative paths are
+  resolved; an unusable value is an error, never a silent fallback.
+- **Certificate analysis** (`core/tls_scanner.py`): key type and size, signature
+  algorithm, SAN list, validity, and new findings for certificates expiring within
+  30 days, weak keys (RSA < 2048, EC < 224, DSA) and weak signatures (SHA-1, MD5),
+  each with the evidence inline.
+- **TLS protocol checks**: TLS 1.0 and 1.1 enabled, and no modern TLS (1.2/1.3).
+  Every probe has three outcomes - accepted, rejected or not testable - and a
+  baseline handshake runs first, so a flaky or non-TLS port is never reported as
+  "protocol disabled".
+- **Weak cipher groups**: NULL, EXPORT, RC4, DES, 3DES and anonymous suites,
+  probed with a client pinned to TLS 1.2, only after TLS 1.2 was confirmed. A
+  finding requires the negotiated cipher to belong to the group, and groups the
+  local OpenSSL cannot offer are reported as not testable.
+- **Scan limitations**: checks that could not run (and the permanent note that
+  SSLv3 and TLS 1.3 cipher suites are not tested) are stored with the scan
+  (database migration 4, `scans.notes_json`) and shown in a "Scan limitations" box
+  in the report, so a skipped check is never read as a clean result.
+- `docs/smoke_test.py --tls`: real loopback end-to-end check for the TLS output.
+- `SECURITY.md`, `CONTRIBUTING.md`, `.gitattributes`.
+
+### Changed
+- Hostname matching runs **only for hostname targets**. Scanning by IP no longer
+  reports `hostname_mismatch` (it fired on almost every healthy certificate).
+- Totals and risk scores can differ from v2.5.0 reports of the same scan, because
+  the new TLS findings are counted.
+- `REVIEW_FIXES.md` moved to `docs/REVIEW_FIXES.md`; the README now links to this
+  changelog instead of embedding the release history.
+- Source files normalised to LF line endings.
+
+### Fixed
+- A rate-limiter test depended on exact event-loop timing and failed on Python
+  3.11; it now waits (bounded) for the condition. The product code was unaffected.
+- Test certificates and keys are written only inside the pytest working directory;
+  key material is ignored by git.
+
+### Behavior to know about
+- **Online CVE lookup is still on by default**: banner and version strings are sent
+  to `vulnerability.circl.lu` unless you pass `--offline`.
+- Reports show the operator name, the scope and the limitations, so sharing a
+  report shares that metadata.
+- TLS 1.0/1.1 and RC4/EXPORT/DES/3DES results depend on the scanning machine's
+  OpenSSL. Where it cannot test them the report says so.
+
+## [2.5.0] - 2026-12-09
+
+### Added
+- **Host discovery** before port scanning (`--no-discovery`, `--discovery-timeout`):
+  only hosts that answer are stored, scanned and counted.
+- **Scope controls**: `--exclude`, `--max-hosts`, `--rate`, `--i-have-authorization`
+  (an attestation recorded with the scan), `--operator`.
+- **`--creds-all-hosts`**: credentials for a range are refused without it, and are
+  only sent to hosts whose SSH/WinRM port was scanned and found open (`no_service`
+  status otherwise).
+- **Schema migrations** (`schema_version`), one transaction each, with an automatic
+  `<name>.bak-v<N>` copy of an existing database before it is migrated.
+- Per-host connection rows (`active_connections.host_id`) and a Host column in the
+  report; the operator and scope are recorded with every scan (never credentials).
+- Report: grouped recommendations with affected `ip:port` targets and remediation
+  text, honest empty states, **Hosts Alive** and **Hosts Probed** KPIs.
+
+### Changed
+- One findings list drives the total, the breakdown and the risk score; port
+  exposure findings are included. Online CVE matches stay out of the score.
+- Ports are scanned through a bounded worker pool and hosts through a concurrency
+  limit instead of one coroutine per port.
+- Web scans only test ports that are open (or that the port scan never covered).
+- Reverse DNS is bounded and can never drop a host or delay process exit.
+- `is_local` recognises the machine's own interface addresses.
+
+### Fixed
+- Multi-host detection counted `/31` as a single host, which let credentials reach
+  two hosts without `--creds-all-hosts`.
+- The "Excellent Security Posture" box no longer appears when no host answered.
+
+## [2.4.0] - 2026-12-09
+
+### Added
+- Host discovery, bounded port and host concurrency, bounded reverse DNS, web
+  scanning restricted to listening ports, and the Hosts Alive / Hosts Probed
+  report numbers (the 2.5.0 work in its first form).
+
+## [2.3.2] - 2026-12-09
+
+### Fixed
+- **TLS certificate inspection**: the peer certificate is read as DER via the
+  `ssl_object` extra info and parsed with `cryptography`; expiry date, days left
+  and self-signed status now work (the old unverified probe always got `{}`).
+- **SSH `ss` parsing** no longer raises `IndexError` on a 5-column row; handles UDP,
+  IPv6, wildcard peers and the process column; bounded exec timeout; client closed
+  in `finally`.
+- **One clean error** for invalid ports (previously an extra empty error line).
+- **Data directory fallback** when the per-user directory cannot be created;
+  arguments are validated before any filesystem access.
+- **Anchored service detection** (`"Welcome to my sshop"` is no longer SSH) and a
+  single port map.
+- **Case-insensitive SLA text** in the report, with one SLA legend per CVE table.
+- **No ANSI colour codes** when output is not a terminal or `NO_COLOR` is set.
+
+## [2.3.1] - 2026-12-07
+
+### Fixed
+- CI: the `--offline` test asserted on rendered `--help` text, which depends on the
+  terminal width; it now checks the command signature.
+
+## [2.3.0] - 2026-12-07
+
+### Added
+- `--offline` flag: no outbound CVE request at all. Online lookup stays the default
+  and the bundled signatures remain the always-available fallback.
+- The report states whether online lookup was disabled or CIRCL was unreachable.
+- CIRCL request failures are counted separately from "no matching CVEs".
+
+## [2.2.0] - 2026-12-07
+
+### Added
+- Offline pytest suite and CI on Python 3.11 and 3.13; `--version` flag; `LICENSE`.
+- TLS probing for non-standard web ports instead of inferring HTTPS from the port.
+- Connection status distinguishes `skipped`, `failed` and `permission_denied`.
+
+### Changed
+- Certificate findings use human-readable titles; PyInstaller spec fixed.
+
+## [2.1.0] - 2026-11-09
+
+### Added
+- Online CVE layer (CIRCL API) with a 7-day SQLite cache and client-side version
+  filtering; derived ports are labelled instead of being shown as connections.
+
+## [2.0.0] - 2026-11-08
+
+### Security
+- Plaintext WinRM disabled by default (`--allow-insecure-winrm-http`); the
+  `--password` flag removed (use `SECAPPLIANCE_PASSWORD` or the prompt); SSL checks no
+  longer report `verified=True` after a failed handshake.
+
+### Changed
+- Batched SQLite transactions and indexes, an `asyncio.Lock` around writes, no
+  event-loop blocking in SSH/WinRM, psutil and DNS calls; per-user data paths via
+  `platformdirs`; pinned requirements; CVE findings counted in the risk score.
+
+[2.6.0]: https://github.com/KyrilosKamal/SecAppliance/releases/tag/v2.6.0
+[2.5.0]: https://github.com/KyrilosKamal/SecAppliance/releases/tag/v2.5.0
+[2.4.0]: https://github.com/KyrilosKamal/SecAppliance/releases/tag/v2.4.0
+[2.3.2]: https://github.com/KyrilosKamal/SecAppliance/releases/tag/v2.3.2
+[2.3.1]: https://github.com/KyrilosKamal/SecAppliance/releases/tag/v2.3.1
+[2.3.0]: https://github.com/KyrilosKamal/SecAppliance/releases/tag/v2.3.0
+[2.2.0]: https://github.com/KyrilosKamal/SecAppliance/releases/tag/v2.2.0
+[2.1.0]: https://github.com/KyrilosKamal/SecAppliance/releases/tag/v2.1.0
+[2.0.0]: https://github.com/KyrilosKamal/SecAppliance/releases/tag/v2.0.0

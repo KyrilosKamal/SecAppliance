@@ -1,8 +1,12 @@
 import json
 import asyncio
+import errno
 import ipaddress
 import itertools
+import re
 import socket
+import threading
+import time
 import psutil
 import aiohttp
 from typing import List, Optional, Tuple, Dict, Any, Iterator
@@ -10,6 +14,7 @@ from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskPr
 
 from utils.logger import logger
 from utils.net_utils import map_tcp_state, classify_ip
+from utils.scope import is_excluded
 from core.database import DatabaseManager
 from core.online_cve import (
     MAX_RESULTS,
@@ -19,7 +24,183 @@ from core.online_cve import (
 )
 
 
+#: Ports scanned when the caller specifies none, in their historical order.
+DEFAULT_PORTS: Tuple[int, ...] = (
+    21, 22, 23, 25, 53, 80, 110, 111, 135, 139, 143, 443, 445,
+    993, 995, 1433, 3306, 3389, 5900, 8080, 8443,
+)
+
+#: Ports probed to decide whether a host is alive before it is scanned.
+DISCOVERY_PORTS: Tuple[int, ...] = (22, 80, 443, 445, 3389)
+
+
+def is_multi_host(target: str) -> bool:
+    """Return True when the target expands to two or more hosts.
+
+    Counting with ``itertools.islice`` avoids the arithmetic that made a /31
+    look single-host (``num_addresses`` is 2, but both addresses are usable).
+
+    Args:
+        target: A CIDR range, a single address, or a hostname.
+
+    Returns:
+        True only when at least two hosts would be scanned.
+    """
+    try:
+        network = ipaddress.ip_network(target, strict=False)
+    except ValueError:
+        return False  # a hostname, or an address that is not a network
+    return len(list(itertools.islice(network.hosts(), 2))) == 2
+
+#: errnos that mean "no route to host": the host is dead, not refusing.
+_UNREACHABLE_ERRNOS = frozenset({
+    errno.EHOSTUNREACH, errno.ENETUNREACH, errno.ENETDOWN, errno.ETIMEDOUT,
+})
+
+#: Port -> service name. Merged superset of the two maps that used to exist
+#: (common_ports and well_known_services), with the same names.
+PORT_SERVICES: Dict[int, str] = {
+    20: "FTP-DATA", 21: "FTP", 22: "SSH", 23: "Telnet", 25: "SMTP",
+    53: "DNS", 67: "DHCP", 68: "DHCP", 80: "HTTP", 110: "POP3",
+    111: "RPC", 123: "NTP", 135: "MSRPC", 139: "NetBIOS", 143: "IMAP",
+    161: "SNMP", 162: "SNMPTRAP", 179: "BGP", 389: "LDAP", 443: "HTTPS",
+    445: "SMB", 465: "SMTPS", 514: "SYSLOG", 587: "SMTP", 636: "LDAPS",
+    993: "IMAPS", 995: "POP3S", 1080: "SOCKS", 1194: "OpenVPN",
+    1433: "MSSQL", 1521: "Oracle", 1723: "PPTP", 2049: "NFS",
+    3306: "MySQL", 3389: "RDP", 5432: "PostgreSQL", 5900: "VNC",
+    8080: "HTTP-Proxy", 8443: "HTTPS-Alt",
+}
+
+#: Banner shapes that identify a service.
+#:
+#: Each pattern is anchored with "^" and applied with search(), so the anchor is
+#: what restricts the match to the start of the banner. Without it a banner that
+#: merely mentions a protocol ("Welcome to my sshop") would be tagged as it.
+_SERVICE_PATTERNS: Tuple[Tuple[Any, str], ...] = (
+    (re.compile(r"^SSH-\d", re.IGNORECASE), "SSH"),
+    (re.compile(r"^HTTP/\d", re.IGNORECASE), "HTTP"),
+    # SMTP before FTP: both use 220 greetings and a server may mention FTP in
+    # the same line ("220 ftp.example.com ESMTP").
+    (re.compile(r"^220[ -].*\bE?SMTP\b", re.IGNORECASE), "SMTP"),
+    (re.compile(r"^220[ -].*FTP", re.IGNORECASE), "FTP"),
+)
+
+
+def detect_service(banner: Optional[str]) -> Optional[str]:
+    """Identify a service from a protocol banner, or return None.
+
+    Only the start of the banner is considered, so prose that mentions a
+    protocol is not mistaken for that service.
+
+    Args:
+        banner: Raw banner text.
+
+    Returns:
+        "SSH", "HTTP", "SMTP", "FTP", or None when nothing matches.
+    """
+    if not banner:
+        return None
+    for pattern, name in _SERVICE_PATTERNS:
+        if pattern.search(banner):
+            return name
+    return None
+
+
+def _call_in_daemon_thread(fn, *args):
+    """Run ``fn(*args)`` in a daemon thread and return an awaitable future.
+
+    Executor threads are non-daemon, so asyncio.run() blocks in
+    shutdown_default_executor() waiting for a hung lookup even after the report
+    is written. A daemon thread cannot delay interpreter exit.
+
+    Args:
+        fn: Callable to run off the event loop.
+        *args: Arguments for it.
+
+    Returns:
+        An asyncio.Future resolved on the running loop.
+    """
+    loop = asyncio.get_running_loop()
+    future = loop.create_future()
+
+    def _apply(setter, value):
+        # The loop may already be closed if the caller timed out and moved on.
+        if future.done():
+            return
+        setter(value)
+
+    def _deliver(setter, value):
+        try:
+            loop.call_soon_threadsafe(_apply, setter, value)
+        except RuntimeError:
+            pass  # event loop closed; nothing left to deliver to
+
+    def _runner():
+        try:
+            result = fn(*args)
+        except BaseException as exc:  # noqa: BLE001 - forwarded to the waiter
+            _deliver(future.set_exception, exc)
+        else:
+            _deliver(future.set_result, result)
+
+    threading.Thread(target=_runner, daemon=True).start()
+    return future
+
+
 _LOCAL_NAMES = frozenset({"127.0.0.1", "localhost", "::1"})
+
+#: Seconds an interface-address lookup is reused before it is refreshed.
+LOCAL_ADDRESS_CACHE_TTL = 60.0
+
+#: (monotonic timestamp, addresses) of the last interface lookup.
+_local_cache: Optional[Tuple[float, frozenset]] = None
+
+
+def _normalize_address(value: str) -> str:
+    """Return an address in canonical form, with any IPv6 scope id removed."""
+    # fe80::1%eth0 -> fe80::1; ipaddress also accepts zone ids, so strip first.
+    candidate = value.split("%", 1)[0]
+    try:
+        return ipaddress.ip_address(candidate).compressed
+    except ValueError:
+        return candidate
+
+
+def local_addresses() -> frozenset:
+    """Return every address that identifies this machine, plus loopback names.
+
+    Reads ``psutil.net_if_addrs()`` so the machine's own LAN and link-local
+    addresses count as local, which makes an unauthenticated scan of your own
+    host take the local psutil path instead of being treated as a remote target.
+
+    Blocking, so :func:`is_local` runs it in a worker thread. Any psutil failure
+    falls back to the loopback names, preserving the previous behaviour.
+
+    Returns:
+        frozenset of normalised addresses and loopback names.
+    """
+    names = frozenset(_normalize_address(name) for name in _LOCAL_NAMES)
+    try:
+        addresses = set(names)
+        for interface_addresses in psutil.net_if_addrs().values():
+            for entry in interface_addresses:
+                if entry.family in (socket.AF_INET, socket.AF_INET6):
+                    addresses.add(_normalize_address(entry.address))
+    except Exception as e:
+        logger.debug(f"Could not enumerate local interface addresses: {e}")
+        return names
+    return frozenset(addresses)
+
+
+async def _cached_local_addresses() -> frozenset:
+    """Return local_addresses(), refreshing at most every LOCAL_ADDRESS_CACHE_TTL."""
+    global _local_cache
+    now = time.monotonic()
+    if _local_cache is not None and (now - _local_cache[0]) < LOCAL_ADDRESS_CACHE_TTL:
+        return _local_cache[1]
+    addresses = await asyncio.to_thread(local_addresses)
+    _local_cache = (now, addresses)
+    return addresses
 
 
 def is_local_target(target: str, hostname: str) -> bool:
@@ -30,10 +211,17 @@ def is_local_target(target: str, hostname: str) -> bool:
 async def is_local(target: str) -> bool:
     """Return True if the target refers to the local host.
 
-    socket.gethostname() is a blocking syscall, so it runs off the event loop.
-    Callers that already know the hostname should use is_local_target().
+    Compares against every interface address of this machine (normalised IPv6
+    form, scope ids stripped) and against socket.gethostname(). Blocking calls
+    run off the event loop and the interface lookup is cached for a minute.
+
+    Args:
+        target: Hostname or IP address.
+
+    Returns:
+        True when the target addresses this machine.
     """
-    if target in _LOCAL_NAMES:
+    if _normalize_address(target) in await _cached_local_addresses():
         return True
     return is_local_target(target, await asyncio.to_thread(socket.gethostname))
 
@@ -41,13 +229,19 @@ async def is_local(target: str) -> bool:
 class NetworkScanner:
     def __init__(self, db_manager: DatabaseManager, max_concurrent: int = 200, timeout: float = 3.0, verbose: bool = False,
                  accept_unknown_hosts: bool = False, accept_invalid_certs: bool = False, force: bool = False,
-                 allow_insecure_winrm_http: bool = False, offline: bool = False):
+                 allow_insecure_winrm_http: bool = False, offline: bool = False,
+                 per_host_workers: int = 100, host_concurrency: int = 16,
+                 discovery: bool = True, discovery_ports: Tuple[int, ...] = DISCOVERY_PORTS,
+                 discovery_timeout: float = 2.0, dns_timeout: float = 2.0,
+                 dns_concurrency: int = 16, creds_all_hosts: bool = False,
+                 exclude: Optional[List[Any]] = None,
+                 rate_limiter: Optional[Any] = None):
         """
         Initialize the network scanner.
 
         Args:
             db_manager: DatabaseManager instance.
-            max_concurrent: Maximum number of concurrent port scans.
+            max_concurrent: Maximum number of concurrent port scans (global).
             timeout: Connection timeout in seconds.
             verbose: Enable debug logging.
             accept_unknown_hosts: Passed to RemoteCollector (SSH host key verification).
@@ -56,12 +250,40 @@ class NetworkScanner:
             allow_insecure_winrm_http: Passed to RemoteCollector (allow plaintext HTTP WinRM).
             offline: Skip all outbound CIRCL lookups and rely on the offline
                 signature mapping only.
+            per_host_workers: Maximum ports scanned at once for one host.
+            host_concurrency: Maximum hosts scanned at once.
+            discovery: Probe hosts and store only the ones that answer.
+            discovery_ports: Ports used for that probe.
+            discovery_timeout: Seconds to wait for a discovery probe.
+            dns_timeout: Seconds to wait for a single reverse DNS lookup.
+            dns_concurrency: Maximum simultaneous reverse DNS lookups.
+            creds_all_hosts: The CLI already required this opt-in before a range
+                scan with credentials; recorded here for completeness.
+            exclude: Networks whose addresses are never probed or stored.
+            rate_limiter: Shared limiter for new connection attempts (None
+                disables pacing).
         """
         self.db = db_manager
         self.max_concurrent = max_concurrent
         self.timeout = timeout
         self.verbose = verbose
         self.semaphore = asyncio.Semaphore(max_concurrent)
+        self.per_host_workers = max(1, per_host_workers)
+        self.host_concurrency = max(1, host_concurrency)
+        self.discovery = discovery
+        self.discovery_ports = tuple(discovery_ports)
+        self.discovery_timeout = discovery_timeout
+        self.discovery_stats: Dict[str, int] = {"probed": 0, "alive": 0}
+        self.dns_timeout = dns_timeout
+        self.dns_concurrency = max(1, dns_concurrency)
+        self.dns_semaphore = asyncio.Semaphore(self.dns_concurrency)
+        self.creds_all_hosts = creds_all_hosts
+        self.exclude = list(exclude or [])
+        self.rate_limiter = rate_limiter
+        # Ports covered by the port scan, and whether credentials must be
+        # restricted to hosts that actually expose the auth service.
+        self.scanned_ports: set = set()
+        self.auth_port_guard = False
         self.accept_unknown_hosts = accept_unknown_hosts
         self.accept_invalid_certs = accept_invalid_certs
         self.force = force
@@ -74,43 +296,9 @@ class NetworkScanner:
         # by scan_targets; None means no request has been made yet.
         self.session: Optional[aiohttp.ClientSession] = None
 
-        # Common ports to scan with associated service names for banner grabbing hints
-        self.common_ports = {
-            21: "FTP",
-            22: "SSH",
-            23: "Telnet",
-            25: "SMTP",
-            53: "DNS",
-            80: "HTTP",
-            110: "POP3",
-            111: "RPC",
-            135: "MSRPC",
-            139: "NetBIOS",
-            143: "IMAP",
-            443: "HTTPS",
-            445: "SMB",
-            993: "IMAPS",
-            995: "POP3S",
-            1433: "MSSQL",
-            3306: "MySQL",
-            3389: "RDP",
-            5900: "VNC",
-            8080: "HTTP-Proxy",
-            8443: "HTTPS-Alt",
-        }
-
-        # Well-known service names for ports (for fallback identification)
-        self.well_known_services = {
-            20: "FTP-DATA", 21: "FTP", 22: "SSH", 23: "Telnet", 25: "SMTP",
-            53: "DNS", 67: "DHCP", 68: "DHCP", 80: "HTTP", 110: "POP3",
-            111: "RPC", 123: "NTP", 135: "MSRPC", 139: "NetBIOS", 143: "IMAP",
-            161: "SNMP", 162: "SNMPTRAP", 179: "BGP", 389: "LDAP", 443: "HTTPS",
-            445: "SMB", 465: "SMTPS", 514: "SYSLOG", 587: "SMTP", 636: "LDAPS",
-            993: "IMAPS", 995: "POP3S", 1080: "SOCKS", 1194: "OpenVPN",
-            1433: "MSSQL", 1521: "Oracle", 1723: "PPTP", 2049: "NFS",
-            3306: "MySQL", 3389: "RDP", 5432: "PostgreSQL", 5900: "VNC",
-            8080: "HTTP-Proxy", 8443: "HTTPS-Alt"
-        }
+        # Port -> service name. Kept as an attribute for backward compatibility;
+        # the data now lives in the module-level PORT_SERVICES map.
+        self.common_ports = PORT_SERVICES
 
     async def _get_session(self) -> aiohttp.ClientSession:
         """Return the shared HTTP session, creating it on first use."""
@@ -123,6 +311,108 @@ class NetworkScanner:
         if self.session is not None and not self.session.closed:
             await self.session.close()
         self.session = None
+
+    async def resolve_hostname(self, ip: str) -> str:
+        """Reverse-resolve an IP, bounded and impossible to raise.
+
+        The lookup runs in a thread under a timeout and a concurrency limit.
+        Any failure — resolver error, timeout, empty or "Anonymous" answer —
+        yields the IP, so a DNS problem can never drop a host from the report.
+
+        Args:
+            ip: Address to resolve.
+
+        Returns:
+            The hostname, or ``ip`` when it cannot be determined.
+        """
+        try:
+            async with self.dns_semaphore:
+                # A daemon thread, not an executor: a resolver that never returns
+                # must not keep the process alive after the report is written.
+                answer = await asyncio.wait_for(
+                    _call_in_daemon_thread(socket.gethostbyaddr, ip),
+                    timeout=self.dns_timeout,
+                )
+        except Exception as e:
+            logger.debug(f"Reverse DNS for {ip} failed: {e}")
+            return ip
+
+        try:
+            hostname = answer[0]
+        except (TypeError, IndexError, KeyError):
+            return ip
+        if not hostname or hostname == "Anonymous":
+            return ip
+        return str(hostname)
+
+    async def _probe_connection(self, ip: str, port: int, timeout: float) -> bool:
+        """Return True when the host answers on this port.
+
+        A refused connection also counts: the RST proves something is there.
+        """
+        writer = None
+        try:
+            if self.rate_limiter is not None:
+                await self.rate_limiter.acquire()
+            _reader, writer = await asyncio.wait_for(
+                asyncio.open_connection(ip, port), timeout=timeout
+            )
+            return True
+        except ConnectionRefusedError:
+            return True
+        except asyncio.TimeoutError:
+            return False
+        except OSError as e:
+            if e.errno in _UNREACHABLE_ERRNOS:
+                logger.debug(f"{ip}:{port} unreachable ({e})")
+            return False
+        except Exception as e:
+            logger.debug(f"Discovery probe {ip}:{port} failed: {e}")
+            return False
+        finally:
+            if writer is not None:
+                try:
+                    writer.close()
+                    await writer.wait_closed()
+                except Exception:
+                    pass
+
+    async def discover_host(self, ip: str, probe_ports: List[int] = None,
+                            timeout: float = None) -> bool:
+        """Decide whether a host is alive, without scanning it.
+
+        Probes every discovery port concurrently and returns as soon as one
+        answers; the remaining probes are cancelled. Never raises.
+
+        Args:
+            ip: Host to probe.
+            probe_ports: Ports to try; defaults to the configured discovery ports.
+            timeout: Per-probe timeout; defaults to discovery_timeout.
+
+        Returns:
+            True when the host answered on any probe port.
+        """
+        ports = list(self.discovery_ports if probe_ports is None else probe_ports)
+        deadline = self.discovery_timeout if timeout is None else timeout
+        if not ports:
+            return False
+
+        probes = [
+            asyncio.create_task(self._probe_connection(ip, port, deadline))
+            for port in ports
+        ]
+        try:
+            for probe in asyncio.as_completed(probes):
+                if await probe:
+                    return True
+            return False
+        except asyncio.CancelledError:
+            raise
+        finally:
+            for probe in probes:
+                if not probe.done():
+                    probe.cancel()
+            await asyncio.gather(*probes, return_exceptions=True)
 
     async def _enrich_online_cves(self, host_id: int, open_ports: List[Tuple[int, str, str, Dict[str, Any]]]) -> None:
         """Look the banners up on CIRCL and store the findings for one host.
@@ -167,6 +457,11 @@ class NetworkScanner:
         Returns:
             Tuple of (port_number, protocol, banner, service_info) if open, None otherwise.
         """
+        # Throttle before taking a concurrency slot: a task waiting for its
+        # rate slot must not occupy one while it sleeps.
+        if self.rate_limiter is not None:
+            await self.rate_limiter.acquire()
+
         async with self.semaphore:
             try:
                 # Attempt to open a TCP connection
@@ -185,15 +480,9 @@ class NetworkScanner:
                     # Parse basic service info from banner if possible
                     if banner:
                         service_info["banner"] = banner
-                        # Try to extract version info
-                        if "SSH" in banner.upper():
-                            service_info["service"] = "SSH"
-                        elif "HTTP" in banner.upper():
-                            service_info["service"] = "HTTP"
-                        elif "SMTP" in banner.upper() or "ESMTP" in banner.upper():
-                            service_info["service"] = "SMTP"
-                        elif "FTP" in banner.upper():
-                            service_info["service"] = "FTP"
+                        detected = detect_service(banner)
+                        if detected:
+                            service_info["service"] = detected
                 except asyncio.TimeoutError:
                     # No banner or timeout during banner grab is fine
                     pass
@@ -207,12 +496,10 @@ class NetworkScanner:
                 except Exception:
                     pass
 
-                # Determine service name from our map, banner, or leave as unknown
-                service_name = self.well_known_services.get(port, "unknown")
+                # Service name priority: banner detection > port map > unknown.
+                service_name = PORT_SERVICES.get(port, "unknown")
                 if service_info.get("service"):
                     service_name = service_info["service"]
-                elif port in self.common_ports:
-                    service_name = self.common_ports[port]
 
                 service_info.update({
                     "port": port,
@@ -292,7 +579,15 @@ class NetworkScanner:
 
         return connections, "success"
 
-    async def collect_and_store_active_connections(self, scan_id: int, target: str, credentials: Optional[Dict[str, str]] = None) -> None:
+    def _auth_port_for(self, auth_type: str) -> int:
+        """Port that must be open before credentials are sent to a host."""
+        if str(auth_type).lower() == "ssh":
+            return 22
+        return 5985 if self.allow_insecure_winrm_http else 5986
+
+    async def collect_and_store_active_connections(self, scan_id: int, target: str,
+                                                   credentials: Optional[Dict[str, str]] = None,
+                                                   host_id: Optional[int] = None) -> None:
         """
         Collect active network connections and store them in the database.
         """
@@ -300,9 +595,28 @@ class NetworkScanner:
             connections = []
             status = "success"
 
+            # With a range and credentials, only talk to hosts that actually
+            # expose the auth service. When that port was never scanned there is
+            # nothing to go on, so the attempt is made as before.
+            if credentials and self.auth_port_guard:
+                auth_port = self._auth_port_for(credentials.get("auth_type", "winrm"))
+                if auth_port in self.scanned_ports:
+                    open_by_host = await self.db.get_open_port_numbers(scan_id)
+                    if host_id is None or auth_port not in open_by_host.get(host_id, set()):
+                        logger.info(
+                            f"Skipping credentialed collection for {target}: "
+                            f"auth port {auth_port} is not open"
+                        )
+                        await self.db.add_active_connections(
+                            scan_id, [], "no_service", host_id=host_id
+                        )
+                        return
+
             if credentials:
                 # Attempt remote collection
                 try:
+                    if self.rate_limiter is not None:
+                        await self.rate_limiter.acquire()
                     from core.remote_collector import RemoteCollector
                     collector = RemoteCollector(
                         accept_unknown_hosts=self.accept_unknown_hosts,
@@ -359,60 +673,100 @@ class NetworkScanner:
                 except Exception as db_err:
                     logger.error(f"Failed to store derived port data: {db_err}")
 
-            await self.db.add_active_connections(scan_id, connections, status)
+            await self.db.add_active_connections(
+                scan_id, connections, status, host_id=host_id
+            )
             logger.info(f"Collected {len(connections)} connections for scan {scan_id} (Status: {status})")
         except Exception as e:
             logger.error(f"Failed to collect and store active connections for scan {scan_id}: {e}")
             raise
 
-    async def scan_host(self, ip: str, scan_id: int, ports: List[int] = None) -> None:
+    async def _scan_ports(self, ip: str, ports: List[int]) -> List[Tuple[int, Any]]:
+        """Scan one host's ports with a bounded worker pool.
+
+        Args:
+            ip: Host to scan.
+            ports: Ports to scan.
+
+        Returns:
+            (port, result) pairs in ascending port order. A port that raises is
+            logged and skipped so one failure cannot lose the other results.
+        """
+        if not ports:
+            return []
+
+        queue: asyncio.Queue = asyncio.Queue()
+        for port in ports:
+            queue.put_nowait(port)
+
+        collected: List[Tuple[int, Any]] = []
+
+        async def worker() -> None:
+            while True:
+                try:
+                    port = queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    return
+                try:
+                    collected.append((port, await self.scan_port(ip, port)))
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    logger.debug(f"Error during port scan {ip}:{port}: {e}")
+
+        workers = [
+            asyncio.create_task(worker())
+            for _ in range(min(len(ports), self.per_host_workers))
+        ]
+        try:
+            await asyncio.gather(*workers)
+        except asyncio.CancelledError:
+            for task in workers:
+                task.cancel()
+            await asyncio.gather(*workers, return_exceptions=True)
+            raise
+        return sorted(collected, key=lambda item: item[0])
+
+    async def scan_host(self, ip: str, scan_id: int, ports: List[int] = None,
+                        alive: Optional[bool] = None) -> Optional[int]:
         """
         Scan a single host for open ports and common services, and store results in the database.
 
         Args:
             ip: The IP address to scan.
             scan_id: The ID of the scan this host belongs to.
-            ports: List of ports to scan (if None, use common_ports).
+            ports: List of ports to scan (if None, use DEFAULT_PORTS).
+            alive: Liveness already established by discovery. When None the old
+                rule (any open port means alive) is used.
         """
         if ports is None:
-            ports = list(self.common_ports.keys())
+            ports = list(DEFAULT_PORTS)
 
         logger.info(f"Scanning host: {ip} on {len(ports)} ports")
 
-        # Wait for all port scan tasks to complete
-        try:
-            results = await asyncio.gather(
-                *(self.scan_port(ip, port) for port in ports),
-                return_exceptions=True
-            )
-        except KeyboardInterrupt:
-            raise
+        # Scan the ports with a fixed pool of workers. Creating one coroutine per
+        # port meant -p 1-65535 built 65535 tasks at once for a single host.
+        results = await self._scan_ports(ip, ports)
 
         # Process results
         open_ports = []
-        for result in results:
-            if isinstance(result, Exception):
-                logger.debug(f"Error during port scan: {result}")
+        for port, result in results:
+            if result is None:
                 continue
-            if result is not None:
-                port, protocol, banner, service_info = result
-                open_ports.append((port, protocol, banner, service_info))
-                logger.debug(f"Open port found: {ip}:{port} ({protocol}) - Banner: {banner[:50] if banner else 'None'}")
+            port_number, protocol, banner, service_info = result
+            open_ports.append((port_number, protocol, banner, service_info))
+            logger.debug(
+                f"Open port found: {ip}:{port_number} ({protocol}) - "
+                f"Banner: {banner[:50] if banner else 'None'}"
+            )
 
-        # If we found any open ports, consider the host alive
-        is_alive = len(open_ports) > 0
+        # If we found any open ports, consider the host alive. Discovery, when it
+        # ran, is authoritative: a host can be alive with every scanned port shut.
+        is_alive = alive if alive is not None else len(open_ports) > 0
 
-        # Try to get hostname via reverse DNS (optional, can be slow).
-        # Run in a thread to avoid blocking the event loop.
-        try:
-            hostname = await asyncio.to_thread(socket.gethostbyaddr, ip)
-            hostname = hostname[0]
-            # If the hostname is "Anonymous", treat it as failure and fall back to IP
-            if hostname == "Anonymous":
-                raise socket.herror
-        except (socket.herror, socket.gaierror):
-            # Fallback to IP address
-            hostname = ip
+        # Reverse DNS is best effort, bounded, and can never abort the host: the
+        # DB write below always runs.
+        hostname = await self.resolve_hostname(ip)
 
         # Store host information in the database. The host row and all of its
         # ports go in as one transaction under DatabaseManager's write lock, so
@@ -432,11 +786,13 @@ class NetworkScanner:
             logger.info(f"Host {ip} stored with {len(open_ports)} open ports.")
         except Exception as e:
             logger.error(f"Failed to store host {ip} in database: {e}")
-            return
+            return None
 
         # Additional layer only: the offline signatures in the report are unaffected.
         if scan_id and open_ports:
             await self._enrich_online_cves(host_id, open_ports)
+
+        return host_id
 
     def _validate_target_sizes(self, targets: List[str]) -> None:
         """Reject CIDR ranges larger than /16 unless force is enabled."""
@@ -459,6 +815,18 @@ class NetworkScanner:
                 f"which exceeds the /16 limit. Pass --force to scan ranges larger than /16."
             )
 
+    @staticmethod
+    def _expands_to_multiple_hosts(targets: List[str]) -> bool:
+        """True when the targets cover more than one host.
+
+        Delegates to :func:`is_multi_host` so the credential guard and the
+        discovery rule cannot disagree about what "a range" means.
+        """
+        unique = list(dict.fromkeys(targets))
+        if len(unique) > 1:
+            return True
+        return is_multi_host(unique[0]) if unique else False
+
     def _iter_hosts(self, targets: List[str]) -> Iterator[str]:
         """Yield hosts lazily without materializing the full expansion.
 
@@ -473,46 +841,87 @@ class NetworkScanner:
             try:
                 network = ipaddress.ip_network(target, strict=False)
             except ValueError:
-                yield target
+                if not is_excluded(target, self.exclude):
+                    yield target
                 continue
             for ip in network.hosts():
-                yield str(ip)
+                address = str(ip)
+                if is_excluded(address, self.exclude):
+                    continue
+                yield address
 
     async def _scan_host_and_collect(self, ip: str, scan_id: int, ports: List[int],
-                                     credentials: Optional[Dict[str, str]] = None) -> None:
-        """Scan one host, then map its connections, in that order.
+                                     credentials: Optional[Dict[str, str]] = None,
+                                     use_discovery: bool = False) -> None:
+        """Discover, scan and map one host, in that order.
 
-        Sequential because the derived-port fallback reads this host's ports
-        back from the database; as separate concurrent work items the reader
-        could run before the writer.
+        Discovery (when enabled for a range) happens first, so a dead address
+        writes nothing, collects nothing and never receives credentials. The
+        scan and the connection mapping stay sequential because the derived-port
+        fallback reads this host's ports back from the database.
         """
-        await self.scan_host(ip, scan_id, ports)
-        await self.collect_and_store_active_connections(scan_id, ip, credentials)
+        if use_discovery:
+            self.discovery_stats["probed"] += 1
+            if not await self.discover_host(ip):
+                logger.debug(f"{ip} did not answer discovery probes; nothing stored")
+                return
+            self.discovery_stats["alive"] += 1
+            host_id = await self.scan_host(ip, scan_id, ports, alive=True)
+        else:
+            host_id = await self.scan_host(ip, scan_id, ports)
+
+        await self.collect_and_store_active_connections(
+            scan_id, ip, credentials, host_id=host_id
+        )
 
     def _iter_work_items(self, targets: List[str], scan_id: int, ports: List[int],
-                         credentials: Optional[Dict[str, str]] = None) -> Iterator[Tuple[Any, Tuple[Any, ...]]]:
+                         credentials: Optional[Dict[str, str]] = None,
+                         use_discovery: bool = False) -> Iterator[Tuple[Any, Tuple[Any, ...]]]:
         """Yield (callable, args) work items lazily over the target expansion."""
         for ip in self._iter_hosts(targets):
             # Connection mapping runs for every target: an unauthenticated
             # remote host records status "skipped" and falls back to derived
             # ports, which is what populates the report for public targets.
-            yield (self._scan_host_and_collect, (ip, scan_id, ports, credentials))
+            yield (self._scan_host_and_collect, (ip, scan_id, ports, credentials, use_discovery))
 
     async def scan_targets(self, targets: List[str], scan_id: int, ports: List[int] = None, credentials: Optional[Dict[str, str]] = None) -> None:
         """
         Scan a list of target IP addresses or CIDR ranges.
         """
         if ports is None:
-            ports = list(self.common_ports.keys())
+            ports = list(DEFAULT_PORTS)
 
         self._validate_target_sizes(targets)
 
+        # Discovery is only meaningful for a range: a single address or hostname
+        # is scanned exactly as before.
+        use_discovery = self.discovery and self._expands_to_multiple_hosts(targets)
+        self.discovery_stats = {"probed": 0, "alive": 0}
+        # Credentials are only checked against the auth port for range scans; a
+        # single host keeps the previous behaviour.
+        self.scanned_ports = set(ports)
+        self.auth_port_guard = self._expands_to_multiple_hosts(targets)
+
         # Work items are generated lazily so large target ranges do not
         # exhaust memory.
-        work_items = self._iter_work_items(targets, scan_id, ports, credentials)
+        work_items = self._iter_work_items(targets, scan_id, ports, credentials, use_discovery)
 
-        # Wait for all tasks to complete concurrently with progress bar,
-        # processing in bounded batches.
+        # Run at most host_concurrency hosts at once, keeping the task set
+        # bounded as work completes instead of waiting for a whole batch (which
+        # made the batch as slow as its slowest host).
+        host_semaphore = asyncio.Semaphore(self.host_concurrency)
+        running: set = set()
+
+        async def run_one(fn, args):
+            async with host_semaphore:
+                try:
+                    await fn(*args)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    # One failing host must not stop the others.
+                    logger.debug(f"Host scan failed: {e}")
+
         try:
             with Progress(
                 SpinnerColumn(),
@@ -523,21 +932,40 @@ class NetworkScanner:
             ) as progress:
                 task_id = progress.add_task(description="Scanning network...", total=None)
 
-                batch_size = max(self.max_concurrent, 1)
-                while True:
-                    batch = list(itertools.islice(work_items, batch_size))
-                    if not batch:
-                        break
+                handled = 0
+                for fn, args in work_items:
+                    handled += 1
+                    while len(running) >= self.host_concurrency:
+                        _, running = await asyncio.wait(
+                            running, return_when=asyncio.FIRST_COMPLETED
+                        )
+                    running.add(asyncio.create_task(run_one(fn, args)))
+                    progress.update(task_id, advance=1)
 
-                    async def run_batch(batch):
-                        tasks = [asyncio.create_task(fn(*args)) for fn, args in batch]
-                        await asyncio.gather(*tasks, return_exceptions=True)
+                if running:
+                    await asyncio.wait(running)
 
-                    await run_batch(batch)
-                    progress.update(task_id, advance=len(batch))
+            # Report an honest probed count: addresses examined, which differs
+            # from the number of hosts stored once discovery is on.
+            probed = self.discovery_stats["probed"] if use_discovery else handled
+            try:
+                await self.db.record_hosts_probed(scan_id, probed)
+            except Exception as e:
+                logger.warning(f"Could not record hosts probed for scan {scan_id}: {e}")
+        except asyncio.CancelledError:
+            for task in running:
+                task.cancel()
+            await asyncio.gather(*running, return_exceptions=True)
+            raise
         finally:
             await self.close()
             await self._record_lookup_status(scan_id)
+
+        if use_discovery:
+            logger.info(
+                f"Host discovery: {self.discovery_stats['probed']} probed, "
+                f"{self.discovery_stats['alive']} alive"
+            )
 
         logger.info("Network scanning and connection collection completed.")
 

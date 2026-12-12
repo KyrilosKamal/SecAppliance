@@ -2,6 +2,13 @@ name: Python CI
 
 on: [push, pull_request]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -28,7 +35,14 @@ jobs:
       - name: Compile check
         run: |
           python -m py_compile main.py core/*.py utils/*.py
+          python -m py_compile tests/*.py
 
       - name: Run test suite
         run: |
           python -m pytest -q
+
+      - name: End-to-end smoke tests (loopback only)
+        run: |
+          python docs/smoke_test.py
+          python docs/smoke_test.py --scope
+          python docs/smoke_test.py --tls

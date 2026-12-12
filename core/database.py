@@ -1,4 +1,6 @@
 import asyncio
+import json
+import sqlite3
 import aiosqlite
 from pathlib import Path
 from typing import Optional, List, Dict, Any
@@ -13,6 +15,113 @@ def _parse_timestamp(value: str) -> Optional[datetime]:
     except (TypeError, ValueError):
         return None
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+#: Latest schema version. Bump together with a new MIGRATIONS entry.
+SCHEMA_VERSION = 4
+
+
+def _parse_scope_json(value):
+    """Decode a stored scope, tolerating NULL and corrupt data."""
+    if not value:
+        return None
+    try:
+        parsed = json.loads(value)
+    except (TypeError, ValueError) as exc:
+        logger.warning(f"Ignoring unparseable scope_json: {exc}")
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+#: Limits for the scan notes (limitations) stored with a scan.
+MAX_NOTES = 20
+MAX_NOTE_CHARS = 300
+
+
+def _parse_notes_json(value) -> list:
+    """Decode stored scan notes, tolerating NULL and corrupt data."""
+    if not value:
+        return []
+    try:
+        parsed = json.loads(value)
+    except (TypeError, ValueError) as exc:
+        logger.warning(f"Ignoring unparseable notes_json: {exc}")
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [str(item) for item in parsed]
+
+
+def _clean_notes(notes) -> list:
+    """Strip, clip, de-duplicate, sort and cap a list of limitation strings."""
+    cleaned = set()
+    for note in notes or []:
+        text = str(note).strip()
+        if not text:
+            continue
+        if len(text) > MAX_NOTE_CHARS:
+            text = text[:MAX_NOTE_CHARS - 3] + "..."
+        cleaned.add(text)
+    ordered = sorted(cleaned)
+    if len(ordered) > MAX_NOTES:
+        extra = len(ordered) - MAX_NOTES
+        ordered = ordered[:MAX_NOTES] + [f"and {extra} more limitations"]
+    return ordered
+
+
+async def _table_exists(connection, name: str) -> bool:
+    """Return True when a table of that name exists."""
+    cursor = await connection.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (name,)
+    )
+    return await cursor.fetchone() is not None
+
+
+async def _ensure_column(connection, table: str, column: str, decl: str) -> None:
+    """Add a column when it is missing (SQLite has no ADD COLUMN IF NOT EXISTS)."""
+    cursor = await connection.execute(f"PRAGMA table_info({table})")
+    existing = {row[1] for row in await cursor.fetchall()}
+    if column not in existing:
+        await connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+
+
+async def _migration_1_baseline(connection) -> None:
+    """Bring an adopted database up to the v2.4.0 baseline scans columns."""
+    for column, decl in (
+        ("cve_mode", "TEXT"),
+        ("online_status", "TEXT"),
+        ("hosts_probed", "INTEGER"),
+    ):
+        await _ensure_column(connection, "scans", column, decl)
+
+
+async def _migration_2_connection_host_id(connection) -> None:
+    """Attribute each connection row to the host it was collected from."""
+    await _ensure_column(connection, "active_connections", "host_id", "INTEGER")
+    await connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_active_connections_host_id "
+        "ON active_connections(host_id)"
+    )
+
+
+async def _migration_3_operator_scope(connection) -> None:
+    """Record who ran a scan, and with what scope."""
+    await _ensure_column(connection, "scans", "operator", "TEXT")
+    await _ensure_column(connection, "scans", "scope_json", "TEXT")
+
+
+async def _migration_4_scan_notes(connection) -> None:
+    """Store the checks a scan could not run, so the report can say so."""
+    await _ensure_column(connection, "scans", "notes_json", "TEXT")
+
+
+#: Ordered migrations: (version, name, coroutine taking a connection).
+MIGRATIONS = (
+    (1, "baseline", _migration_1_baseline),
+    (2, "active_connections_host_id", _migration_2_connection_host_id),
+    (3, "operator_scope", _migration_3_operator_scope),
+    (4, "scan_notes", _migration_4_scan_notes),
+)
 
 
 class DatabaseManager:
@@ -51,18 +160,6 @@ class DatabaseManager:
             await self.connection.close()
             logger.info("Database connection closed.")
 
-    async def _ensure_column(self, table: str, column: str, decl: str) -> None:
-        """Add a column only when it is missing.
-
-        SQLite has no ``ADD COLUMN IF NOT EXISTS``, so the existing schema is
-        inspected first. Unlike a bare try/except around ALTER, this cannot
-        silently swallow a genuine schema error.
-        """
-        cursor = await self.connection.execute(f"PRAGMA table_info({table})")
-        existing = {row[1] for row in await cursor.fetchall()}
-        if column not in existing:
-            await self.connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
-
     async def initialize_tables(self) -> None:
         """Create tables if they do not exist."""
         if not self.connection:
@@ -70,6 +167,11 @@ class DatabaseManager:
 
         async with self._write_lock:
             try:
+                # A pre-existing scans table means this database predates schema
+                # versioning: it is adopted and migrated rather than treated as
+                # fresh. Either way the migrator starts from version 0.
+                scans_existed = await _table_exists(self.connection, "scans")
+
                 # Create scans table
                 await self.connection.execute("""
                     CREATE TABLE IF NOT EXISTS scans (
@@ -77,7 +179,10 @@ class DatabaseManager:
                         target_range TEXT NOT NULL,
                         status TEXT NOT NULL,
                         start_time TEXT NOT NULL,
-                        end_time TEXT
+                        end_time TEXT,
+                        operator TEXT,
+                        scope_json TEXT,
+                        notes_json TEXT
                     )
                 """)
 
@@ -135,6 +240,7 @@ class DatabaseManager:
                         status TEXT,
                         collection_status TEXT DEFAULT 'success',
                         timestamp TEXT NOT NULL,
+                        host_id INTEGER,  -- which host this socket belongs to (nullable)
                         FOREIGN KEY (scan_id) REFERENCES scans (id) ON DELETE CASCADE
                     )
                 """)
@@ -202,22 +308,112 @@ class DatabaseManager:
                 await self.connection.execute("""
                     CREATE INDEX IF NOT EXISTS idx_derived_ports_scan_id ON derived_ports(scan_id)
                 """)
+                # idx_active_connections_host_id is created by migration 2: on an
+                # adopted database the host_id column does not exist yet here.
 
-                # CVE layer provenance: which source the run asked for
-                # ('online' or 'offline') and how the online layer actually
-                # behaved ('ok', 'unavailable', 'disabled'). The report uses this
-                # to state whether offline signatures were the fallback.
-                await self._ensure_column("scans", "cve_mode", "TEXT")
-                await self._ensure_column("scans", "online_status", "TEXT")
+                # Schema versioning. Fresh and adopted databases both start at 0;
+                # the migrator then applies everything pending, which is a no-op
+                # for columns the CREATE TABLE statements above already made.
+                await self.connection.execute("""
+                    CREATE TABLE IF NOT EXISTS schema_version (
+                        version INTEGER NOT NULL
+                    )
+                """)
+                await self.connection.commit()
+                if not scans_existed:
+                    logger.info("Fresh database: applying all schema migrations")
+
+                current = await self._current_schema_version()
+                pending = any(version > current for version, _name, _fn in MIGRATIONS)
+                if scans_existed and pending:
+                    # Never migrate an existing database without a copy first.
+                    try:
+                        await asyncio.to_thread(self._backup_database, current)
+                    except Exception as e:
+                        logger.warning(f"Could not back up the database before migrating: {e}")
+                current = await self._apply_migrations(current)
 
                 await self.connection.commit()
-                logger.info("Database tables initialized successfully.")
+                logger.info(
+                    f"Database tables initialized successfully (schema v{current})."
+                )
             except Exception as e:
                 logger.error(f"Failed to initialize tables: {e}")
                 await self.connection.rollback()
                 raise
 
-    async def create_scan(self, target_range: str, cve_mode: str = "online") -> int:
+    def _backup_path(self, version: int) -> Path:
+        """Path of the pre-migration copy for a given schema version."""
+        return self.db_path.with_name(f"{self.db_path.name}.bak-v{version}")
+
+    def _backup_database(self, version: int) -> None:
+        """Copy the database with sqlite's backup API before migrating it.
+
+        Blocking; call via asyncio.to_thread. An existing backup is never
+        overwritten, so a failed upgrade can be repeated safely.
+        """
+        target = self._backup_path(version)
+        if target.exists():
+            logger.debug(f"Pre-migration backup already exists: {target}")
+            return
+
+        source = sqlite3.connect(str(self.db_path))
+        try:
+            destination = sqlite3.connect(str(target))
+            try:
+                source.backup(destination)
+            finally:
+                destination.close()
+        finally:
+            source.close()
+        logger.info(f"Database backed up before migration: {target}")
+
+    async def _current_schema_version(self) -> int:
+        """Return the stored schema version, creating the row at 0 if absent."""
+        cursor = await self.connection.execute("SELECT version FROM schema_version")
+        row = await cursor.fetchone()
+        if row is None:
+            await self.connection.execute(
+                "INSERT INTO schema_version (version) VALUES (0)"
+            )
+            await self.connection.commit()
+            return 0
+        return int(row[0])
+
+    async def _apply_migrations(self, current: int) -> int:
+        """Apply every pending migration, one transaction at a time.
+
+        A failing migration rolls back its own partial changes, leaves the
+        version untouched and raises an error naming the migration.
+
+        Args:
+            current: The version already applied.
+
+        Returns:
+            The version after the run (unchanged when nothing was pending).
+        """
+        for version, name, migrate in MIGRATIONS:
+            if version <= current:
+                continue
+            try:
+                await self.connection.execute("BEGIN")
+                await migrate(self.connection)
+                await self.connection.execute(
+                    "UPDATE schema_version SET version = ?", (version,)
+                )
+                await self.connection.commit()
+            except Exception as e:
+                await self.connection.rollback()
+                raise RuntimeError(
+                    f"Schema migration '{name}' failed: {e}"
+                ) from e
+            current = version
+            logger.info(f"Applied schema migration {version} ({name})")
+        return current
+
+    async def create_scan(self, target_range: str, cve_mode: str = "online",
+                          operator: Optional[str] = None,
+                          scope: Optional[Dict[str, Any]] = None) -> int:
         """
         Create a new scan record.
 
@@ -236,10 +432,12 @@ class DatabaseManager:
                 start_time = datetime.now(timezone.utc).isoformat()
                 cursor = await self.connection.execute(
                     """
-                    INSERT INTO scans (target_range, status, start_time, cve_mode)
-                    VALUES (?, ?, ?, ?)
+                    INSERT INTO scans (target_range, status, start_time, cve_mode,
+                                       operator, scope_json)
+                    VALUES (?, ?, ?, ?, ?, ?)
                     """,
-                    (target_range, "running", start_time, cve_mode)
+                    (target_range, "running", start_time, cve_mode, operator,
+                     json.dumps(scope, sort_keys=True) if scope is not None else None)
                 )
                 await self.connection.commit()
                 scan_id = cursor.lastrowid
@@ -306,6 +504,56 @@ class DatabaseManager:
                 await self.connection.rollback()
                 raise
 
+    async def record_scan_notes(self, scan_id: int, notes: List[str]) -> None:
+        """Store the limitations of a scan (checks that could not run).
+
+        Strings are stripped, clipped to 300 characters, de-duplicated and
+        sorted; more than 20 collapse into one "and N more limitations" entry.
+        An empty list stores NULL.
+
+        Args:
+            scan_id: The scan being updated.
+            notes: Human-readable limitation strings.
+        """
+        if not self.connection:
+            raise RuntimeError("Database not connected. Call connect() first.")
+
+        cleaned = _clean_notes(notes)
+        payload = json.dumps(cleaned) if cleaned else None
+        async with self._write_lock:
+            try:
+                await self.connection.execute(
+                    "UPDATE scans SET notes_json = ? WHERE id = ?", (payload, scan_id)
+                )
+                await self.connection.commit()
+            except Exception as e:
+                logger.error(f"Failed to record notes for scan {scan_id}: {e}")
+                await self.connection.rollback()
+                raise
+
+    async def record_hosts_probed(self, scan_id: int, count: int) -> None:
+        """Record how many addresses a scan probed.
+
+        Args:
+            scan_id: The scan being updated.
+            count: Number of addresses considered (probed, or handled when
+                discovery is off).
+        """
+        if not self.connection:
+            raise RuntimeError("Database not connected. Call connect() first.")
+
+        async with self._write_lock:
+            try:
+                await self.connection.execute(
+                    "UPDATE scans SET hosts_probed = ? WHERE id = ?", (count, scan_id)
+                )
+                await self.connection.commit()
+                logger.info(f"Scan {scan_id} probed {count} host(s)")
+            except Exception as e:
+                logger.error(f"Failed to record hosts probed for scan {scan_id}: {e}")
+                await self.connection.rollback()
+                raise
+
     async def update_scan_status(self, scan_id: int, status: str, end_time: Optional[str] = None) -> None:
         """
         Update the status and end time of a scan.
@@ -353,7 +601,8 @@ class DatabaseManager:
         try:
             cursor = await self.connection.execute(
                 """
-                SELECT id, target_range, status, start_time, end_time, cve_mode, online_status
+                SELECT id, target_range, status, start_time, end_time, cve_mode, online_status,
+                       hosts_probed, operator, scope_json, notes_json
                 FROM scans
                 WHERE id = ?
                 """,
@@ -369,6 +618,10 @@ class DatabaseManager:
                     "end_time": row[4],
                     "cve_mode": row[5] or "online",
                     "online_status": row[6],
+                    "hosts_probed": row[7],
+                    "operator": row[8],
+                    "scope": _parse_scope_json(row[9]),
+                    "notes": _parse_notes_json(row[10]),
                 }
             return None
         except Exception as e:
@@ -480,7 +733,8 @@ class DatabaseManager:
                 await self.connection.rollback()
                 raise
 
-    async def add_active_connections(self, scan_id: int, connections: List[Dict[str, Any]], status: str = "success") -> None:
+    async def add_active_connections(self, scan_id: int, connections: List[Dict[str, Any]],
+                                     status: str = "success", host_id: Optional[int] = None) -> None:
         """
         Add active connections to the database.
 
@@ -488,6 +742,8 @@ class DatabaseManager:
             scan_id: The ID of the scan.
             connections: List of connection dictionaries.
             status: The collection status (success/failed/skipped).
+            host_id: The host these sockets belong to, when known (NULL otherwise,
+                which is also what older rows carry).
         """
         if not self.connection:
             raise RuntimeError("Database not connected. Call connect() first.")
@@ -499,8 +755,8 @@ class DatabaseManager:
                     await self.connection.execute(
                         """
                         INSERT INTO active_connections
-                        (scan_id, local_address, remote_address, remote_classification, pid, process_name, status, timestamp, collection_status)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        (scan_id, local_address, remote_address, remote_classification, pid, process_name, status, timestamp, collection_status, host_id)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             scan_id,
@@ -511,19 +767,20 @@ class DatabaseManager:
                             conn.get("process_name"),
                             conn.get("status"),
                             timestamp,
-                            status
+                            status,
+                            host_id
                         )
                     )
-            
+
                 # If no connections but status is not success (failed/skipped), store a record
                 if not connections and status != "success":
                      await self.connection.execute(
                         """
                         INSERT INTO active_connections
-                        (scan_id, local_address, remote_address, remote_classification, pid, process_name, status, timestamp, collection_status)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        (scan_id, local_address, remote_address, remote_classification, pid, process_name, status, timestamp, collection_status, host_id)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
-                        (scan_id, "N/A", "N/A", "N/A", 0, "N/A", "N/A", timestamp, status)
+                        (scan_id, "N/A", "N/A", "N/A", 0, "N/A", "N/A", timestamp, status, host_id)
                     )
 
                 await self.connection.commit()
@@ -758,6 +1015,41 @@ class DatabaseManager:
         except Exception as e:
             logger.error(f"Failed to retrieve online CVEs for scan {scan_id}: {e}")
             raise
+
+    async def get_open_port_numbers(self, scan_id: int) -> Dict[int, set]:
+        """Return {host_id: {port, ...}} for the open ports of a scan.
+
+        Used by the web scanner so it only probes ports that are known to be
+        open, or that the port scan never covered.
+
+        Args:
+            scan_id: The scan whose ports are wanted.
+
+        Returns:
+            One entry per host that has at least one port.
+        """
+        if not self.connection:
+            raise RuntimeError("Database not connected. Call connect() first.")
+
+        try:
+            cursor = await self.connection.execute(
+                """
+                SELECT p.host_id, p.port_number
+                FROM ports p
+                JOIN hosts h ON p.host_id = h.id
+                WHERE h.scan_id = ?
+                """,
+                (scan_id,)
+            )
+            rows = await cursor.fetchall()
+        except Exception as e:
+            logger.error(f"Failed to retrieve open port numbers for scan {scan_id}: {e}")
+            raise
+
+        mapping: Dict[int, set] = {}
+        for host_id, port_number in rows:
+            mapping.setdefault(host_id, set()).add(port_number)
+        return mapping
 
     async def get_hosts(self, scan_id: int) -> List[Dict[str, Any]]:
         """

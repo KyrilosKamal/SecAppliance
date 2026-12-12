@@ -711,3 +711,19 @@ html, body {
         font-size: 0.75rem;
     }
 }
+.scan-limitations {
+    margin: 24px 0;
+    padding: 16px 20px;
+    border-left: 4px solid #d97706;
+    background: #fffbeb;
+    border-radius: 6px;
+}
+
+.limitations-list {
+    margin: 8px 0 0 20px;
+    padding: 0;
+}
+
+.limitations-list li {
+    margin: 4px 0;
+}

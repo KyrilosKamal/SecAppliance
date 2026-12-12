@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from core.database import _parse_timestamp
+from core.database import DatabaseManager, _parse_timestamp
 from tests.helpers import fetch_vulnerabilities, open_db, run
 
 
@@ -357,3 +357,108 @@ def test_parse_timestamp_preserves_zone():
 @pytest.mark.parametrize("bad", [None, "", "nonsense"])
 def test_parse_timestamp_returns_none(bad):
     assert _parse_timestamp(bad) is None
+
+
+# --------------------------------------------------------------------------
+# Phase 2 database methods (task 3.0)
+# --------------------------------------------------------------------------
+def test_record_hosts_probed_inserts_and_overwrites(db_path):
+    async def scenario():
+        db = await open_db(db_path)
+        try:
+            scan_id = await db.create_scan("10.0.0.0/24")
+            initial = (await db.get_scan(scan_id))["hosts_probed"]
+            await db.record_hosts_probed(scan_id, 254)
+            first = (await db.get_scan(scan_id))["hosts_probed"]
+            await db.record_hosts_probed(scan_id, 7)
+            second = (await db.get_scan(scan_id))["hosts_probed"]
+            return initial, first, second
+        finally:
+            await db.close()
+
+    assert run(scenario()) == (None, 254, 7)
+
+
+def test_get_scan_returns_hosts_probed_key(db_path):
+    async def scenario():
+        db = await open_db(db_path)
+        try:
+            scan_id = await db.create_scan("10.0.0.0/24")
+            return await db.get_scan(scan_id)
+        finally:
+            await db.close()
+
+    scan = run(scenario())
+
+    assert "hosts_probed" in scan
+    assert scan["hosts_probed"] is None
+
+
+def test_get_open_port_numbers_groups_by_host_and_scan(db_path):
+    async def scenario():
+        db = await open_db(db_path)
+        try:
+            scan_a = await db.create_scan("10.0.0.0/30")
+            host_a1 = await db.add_host_with_ports(scan_a, "10.0.0.1", True, "a1", [
+                {"port_number": 80, "protocol": "tcp"},
+                {"port_number": 443, "protocol": "tcp"},
+                {"port_number": 80, "protocol": "udp"},
+            ])
+            host_a2 = await db.add_host_with_ports(scan_a, "10.0.0.2", True, "a2", [])
+            scan_b = await db.create_scan("10.0.1.0/30")
+            host_b1 = await db.add_host_with_ports(scan_b, "10.0.1.1", True, "b1", [
+                {"port_number": 22, "protocol": "tcp"},
+            ])
+            return (
+                await db.get_open_port_numbers(scan_a),
+                await db.get_open_port_numbers(scan_b),
+                host_a1, host_a2, host_b1,
+            )
+        finally:
+            await db.close()
+
+    mapping_a, mapping_b, host_a1, host_a2, host_b1 = run(scenario())
+
+    assert mapping_a == {host_a1: {80, 443}}
+    # A host with no ports contributes nothing (absent, or at most an empty set).
+    assert mapping_a.get(host_a2, set()) == set()
+    # Another scan's ports must not leak in.
+    assert mapping_b == {host_b1: {22}}
+
+
+def test_methods_raise_when_not_connected(db_path):
+    """Every public method guards against use before connect()."""
+    db = DatabaseManager(str(db_path))
+    coroutines = [
+        db.create_scan("10.0.0.0/24"),
+        db.update_scan_status(1, "completed"),
+        db.get_scan(1),
+        db.record_hosts_probed(1, 1),
+        db.get_open_port_numbers(1),
+        db.get_hosts(1),
+        db.get_ports(1),
+        db.get_online_cves(1),
+        db.cache_cves("k", "[]"),
+        db.get_cached_cves("k"),
+        db.add_active_connections(1, []),
+        db.add_vulnerabilities_batch(1, []),
+        db.add_derived_ports(1, []),
+        db.get_derived_ports(1),
+        db.add_online_cves(1, []),
+        db.add_host_with_ports(1, "10.0.0.1", True, "h", []),
+    ]
+
+    for coroutine in coroutines:
+        with pytest.raises(RuntimeError):
+            run(coroutine)
+
+
+def test_connect_failure_is_reported(workdir):
+    """Opening a directory as a database file fails loudly, not silently."""
+    async def scenario():
+        db = DatabaseManager(str(workdir))  # a directory, not a sqlite file
+        await db.connect()
+        await db.close()
+
+    with pytest.raises(Exception):
+        run(scenario())

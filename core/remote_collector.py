@@ -1,11 +1,120 @@
 import os
+import re
 import paramiko
 import winrm
 import json
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Tuple
 
 from utils.logger import logger
 from utils.net_utils import map_tcp_state, classify_ip
+
+
+#: `ss` states the shared TCP table does not define. UDP sockets report UNCONN.
+_SS_STATE_OVERRIDES = {"UNCONN": "UNCONNECTED"}
+
+#: First `users:(("name",pid=N,fd=M))` entry on the process column.
+_SS_PROCESS_RE = re.compile(r'\(\("(?P<name>[^"]+)",pid=(?P<pid>\d+)')
+
+#: Header tokens; `ss` prints a header row unless -H is used.
+_SS_HEADER_TOKENS = frozenset({"netid", "state"})
+
+#: Netid values `ss` can report. Used to reject non-`ss` junk that happens to
+#: split into enough columns.
+_SS_NETIDS = frozenset({
+    "tcp", "udp", "raw", "udplite", "udp-lite", "sctp", "dccp", "mptcp",
+    "unix", "netlink", "packet", "bluetooth", "vsock",
+})
+
+
+def _split_host(address: str) -> str:
+    """Return the host part of an ss ``address:port`` field."""
+    if address.startswith("["):
+        host = address[1:].split("]", 1)[0]
+    else:
+        host = address.rsplit(":", 1)[0]
+    # Drop an IPv6 scope id: fe80::1%eth0 -> fe80::1
+    return host.split("%", 1)[0]
+
+
+#: Peer hosts that describe a listener rather than a reachable remote host.
+_WILDCARD_HOSTS = frozenset({"", "*", "0.0.0.0", "::"})
+
+
+def _classify_peer(address: str) -> str:
+    """Classify a peer address, or 'N/A' when it is a wildcard/listener peer."""
+    host = _split_host(address)
+    if host in _WILDCARD_HOSTS:
+        return "N/A"
+    return classify_ip(host)
+
+
+def _clip(line: str, limit: int = 80) -> str:
+    """Shorten a raw line for a debug message."""
+    return line if len(line) <= limit else line[:limit] + "..."
+
+
+def _parse_process(column: str) -> Tuple[Any, str]:
+    """Return (pid, name) from an ss process column, or (None, 'Unknown')."""
+    if not column:
+        return None, "Unknown"
+    match = _SS_PROCESS_RE.search(column)
+    if not match:
+        return None, "Unknown"
+    return int(match.group("pid")), match.group("name")
+
+
+def parse_ss_output(text: str) -> List[Dict[str, Any]]:
+    """Parse ``ss -tunp`` output into connection dictionaries.
+
+    Pure function: no SSH, no I/O. Short or malformed rows are skipped rather
+    than raising, because a single unparsable line used to lose every connection
+    for the host (the old loop read ``parts[5]`` guarded only by
+    ``len(parts) >= 5``).
+
+    Args:
+        text: Raw stdout of ``ss -tunp``.
+
+    Returns:
+        Dictionaries with local_address, remote_address, remote_classification,
+        pid, process_name and status.
+    """
+    connections: List[Dict[str, Any]] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+
+        # Netid State Recv-Q Send-Q Local Peer Process. maxsplit keeps a process
+        # name that happens to contain spaces intact.
+        parts = line.split(maxsplit=6)
+        if len(parts) < 6:
+            logger.debug(f"Skipping short ss line: {_clip(line)!r}")
+            continue
+        if parts[0].lower() in _SS_HEADER_TOKENS or parts[1].lower() == "state":
+            continue
+        if parts[0].lower() not in _SS_NETIDS:
+            logger.debug(f"Skipping non-ss line: {_clip(line)!r}")
+            continue
+        if ":" not in parts[4] or ":" not in parts[5]:
+            logger.debug(f"Skipping ss line without address:port fields: {_clip(line)!r}")
+            continue
+
+        raw_state = parts[1]
+        status = _SS_STATE_OVERRIDES.get(raw_state.upper(), map_tcp_state(raw_state))
+        if status == "UNKNOWN":
+            logger.debug(f"Skipping ss line with unrecognised state: {_clip(line)!r}")
+            continue
+        pid, process_name = _parse_process(parts[6] if len(parts) > 6 else "")
+
+        connections.append({
+            "local_address": parts[4],
+            "remote_address": parts[5],
+            "remote_classification": _classify_peer(parts[5]),
+            "pid": pid,
+            "process_name": process_name,
+            "status": status,
+        })
+    return connections
 
 
 class RemoteCollector:
@@ -40,9 +149,9 @@ class RemoteCollector:
 
     def _collect_ssh(self, target_ip: str, username: str, password: str) -> List[Dict[str, Any]]:
         """Collect via SSH using paramiko."""
-        connections = []
+        connections: List[Dict[str, Any]] = []
+        ssh = paramiko.SSHClient()
         try:
-            ssh = paramiko.SSHClient()
             if self.accept_unknown_hosts:
                 ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
             else:
@@ -57,32 +166,11 @@ class RemoteCollector:
                         logger.warning(f"Failed to load known_hosts from {known_hosts}: {e}")
             ssh.connect(target_ip, username=username, password=password, timeout=10)
 
-            # Use 'ss' if available, otherwise 'netstat'
-            stdin, stdout, stderr = ssh.exec_command("ss -tunp")
-            output = stdout.read().decode('utf-8')
-
-            # Simple parsing of 'ss' output
-            # State  Recv-Q Send-Q Local Address:Port  Peer Address:Port Process
-            lines = output.splitlines()
-            for line in lines[1:]:  # Skip header
-                parts = line.split()
-                if len(parts) >= 5:
-                    local_addr = parts[4]
-                    remote_addr = parts[5]
-                    # Extract remote IP for classification
-                    remote_ip = remote_addr.rsplit(':', 1)[0]
-                    if remote_ip.startswith('['):
-                        remote_ip = remote_ip.strip('[]')
-
-                    connections.append({
-                        "local_address": local_addr,
-                        "remote_address": remote_addr,
-                        "remote_classification": classify_ip(remote_ip),
-                        "pid": None,
-                        "process_name": "Unknown",
-                        "status": map_tcp_state(parts[1])
-                    })
-            ssh.close()
+            # Bound the command so an unresponsive `ss` cannot hang the worker
+            # thread; parsing is a pure function over the resulting text.
+            _stdin, stdout, _stderr = ssh.exec_command("ss -tunp", timeout=15)
+            output = stdout.read().decode("utf-8", errors="ignore")
+            connections = parse_ss_output(output)
         except paramiko.SSHException as e:
             logger.error(f"SSH collection failed on {target_ip}: {e}")
             if not self.accept_unknown_hosts and "host key" in str(e).lower():
@@ -93,6 +181,12 @@ class RemoteCollector:
                 )
         except Exception as e:
             logger.error(f"SSH collection failed on {target_ip}: {e}")
+        finally:
+            # Close even when connect() failed part-way through negotiation.
+            try:
+                ssh.close()
+            except Exception:
+                pass
         return connections
 
     def _collect_winrm(self, target_ip: str, username: str, password: str) -> List[Dict[str, Any]]:

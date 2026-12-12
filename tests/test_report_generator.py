@@ -368,7 +368,7 @@ def test_unknown_scan_raises(workdir):
 
 
 def test_no_vulnerability_state_rendered(workdir):
-    """A clean scan must render the 'no vulnerabilities' section."""
+    """A clean scan must render the matching 'Findings Summary' state."""
     async def scenario():
         db = await open_db(workdir / "r17.db")
         try:
@@ -380,4 +380,75 @@ def test_no_vulnerability_state_rendered(workdir):
         finally:
             await db.close()
 
-    assert "Excellent Security Posture" in run(scenario()).read_text(encoding="utf-8")
+    html = run(scenario()).read_text(encoding="utf-8")
+    # 3.4c removed the "Excellent Security Posture" block; the alive host with
+    # no open ports now reports the no_ports state.
+    assert "Excellent Security Posture" not in html
+    assert "Findings Summary" in html
+    assert "No open ports were found in the scanned port range." in html
+
+
+# --------------------------------------------------------------------------
+# SLA text is case-insensitive and the CVE tables carry one legend (fix 5)
+# --------------------------------------------------------------------------
+async def _report_html(db_path, *, severity=None, seed=True):
+    """Render a report and return its HTML.
+
+    The legend deliberately uses "24h/72h/30d/90d" while the per-finding callout
+    uses "24-hour SLA" etc., so a per-finding assertion cannot be satisfied by
+    the legend alone.
+    """
+    from pathlib import Path
+
+    db = await open_db(db_path)
+    try:
+        if seed:
+            scan_id, host_id = await _seed(db)
+            if severity is not None:
+                await db.add_vulnerabilities_batch(host_id, [{
+                    "title": "Test finding",
+                    "severity": severity,
+                    "description": "d",
+                    "remediation": "r",
+                    "port": 22,
+                    "protocol": "tcp",
+                }])
+        else:
+            scan_id = await db.create_scan("10.9.9.9")
+            await db.add_host_with_ports(scan_id, "10.9.9.9", True, "clean", [])
+
+        gen = HTMLReportGenerator(db, reports_dir=str(db_path.parent / "reports"))
+        return Path(await gen.generate_report(scan_id)).read_text(encoding="utf-8")
+    finally:
+        await db.close()
+
+
+@pytest.mark.parametrize(
+    "severity,expected",
+    [
+        ("Critical", "24-hour SLA"),
+        ("CRITICAL", "24-hour SLA"),
+        ("critical", "24-hour SLA"),
+        ("High", "72-hour SLA"),
+        ("HIGH", "72-hour SLA"),
+        ("Medium", "30-day"),
+        ("MEDIUM", "30-day"),
+        ("Low", "90-day"),
+    ],
+)
+def test_sla_text_is_case_insensitive(workdir, severity, expected):
+    html = run(_report_html(workdir / f"sla_{severity}.db", severity=severity))
+
+    assert expected in html
+
+
+def test_cve_report_contains_sla_legend(workdir):
+    html = run(_report_html(workdir / "legend.db"))
+
+    assert "SLA legend" in html
+
+
+def test_report_without_findings_has_no_sla_legend(workdir):
+    html = run(_report_html(workdir / "clean.db", seed=False))
+
+    assert "SLA legend" not in html

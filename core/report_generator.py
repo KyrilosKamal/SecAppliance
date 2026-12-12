@@ -1,4 +1,5 @@
 import json
+import ipaddress
 import sys
 from pathlib import Path
 from datetime import datetime, timezone
@@ -16,6 +17,164 @@ def resource_path(relative_path: str = "") -> Path:
         # Resolve path relative to project root
         base_path = Path(__file__).parent.parent
     return base_path / relative_path
+
+
+#: Severity buckets, most severe first.
+_SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
+
+
+def normalize_severity(value) -> str:
+    """Return one of the five severity buckets.
+
+    Case-insensitive and whitespace tolerant; None, empty and unknown values
+    are treated as INFO so no finding can silently escape a count.
+
+    Args:
+        value: A stored severity string (``"High"``, ``"CRITICAL"``, ...).
+
+    Returns:
+        "CRITICAL", "HIGH", "MEDIUM", "LOW" or "INFO".
+    """
+    text = str(value).strip().upper() if value is not None else ""
+    return text if text in _SEVERITIES else "INFO"
+
+
+def build_findings(vulnerabilities, cve_findings, port_data, signatures) -> list:
+    """Build the single findings list that drives totals, breakdown and score.
+
+    Args:
+        vulnerabilities: Flat web findings (title, severity, ip_address, port).
+        cve_findings: Offline signature matches (cve, severity, ip).
+        port_data: Open port rows (ip_address, port, ...).
+        signatures: Loaded signatures.json (uses the "ports" rules).
+
+    Returns:
+        Dictionaries with source ("web"|"cve"|"port"), ip, port, title and a
+        normalized severity. Port-exposure findings are deduplicated per
+        (ip, port, title); web and CVE rows are kept as they are.
+    """
+    findings = []
+
+    for row in vulnerabilities or []:
+        findings.append({
+            "source": "web",
+            "ip": row.get("ip_address"),
+            "port": row.get("port"),
+            "title": row.get("title"),
+            "severity": normalize_severity(row.get("severity")),
+        })
+
+    for row in cve_findings or []:
+        findings.append({
+            "source": "cve",
+            "ip": row.get("ip"),
+            "port": row.get("port"),
+            "title": row.get("cve") or row.get("title"),
+            "severity": normalize_severity(row.get("severity")),
+        })
+
+    # Port-exposure findings keep the signature text so the recommendation
+    # cards can show description and remediation.
+    port_signatures = {sig["port"]: sig for sig in (signatures or {}).get("ports", [])}
+    seen = set()
+    for row in port_data or []:
+        signature = port_signatures.get(row.get("port"))
+        if signature is None:
+            continue
+        key = (row.get("ip_address"), row.get("port"), signature["title"])
+        if key in seen:
+            continue
+        seen.add(key)
+        findings.append({
+            "source": "port",
+            "ip": row.get("ip_address"),
+            "port": row.get("port"),
+            "title": signature["title"],
+            "severity": normalize_severity(signature["severity"]),
+            "description": signature.get("description", ""),
+            "remediation": signature.get("remediation", ""),
+        })
+
+    return findings
+
+
+def report_state(total_findings: int, alive_hosts: int, open_ports_total: int) -> str:
+    """Classify what a scan actually established.
+
+    Args:
+        total_findings: Number of findings in the single findings list.
+        alive_hosts: Hosts that answered.
+        open_ports_total: Open ports found in the scanned range.
+
+    Returns:
+        "has_findings" (always wins), else "no_hosts", "no_ports" or
+        "no_findings".
+    """
+    if total_findings > 0:
+        return "has_findings"
+    if alive_hosts == 0:
+        return "no_hosts"
+    if open_ports_total == 0:
+        return "no_ports"
+    return "no_findings"
+
+
+def _target_sort_key(target: str):
+    """Sort "ip:port" targets numerically, non-addresses last."""
+    host, _sep, port = target.rpartition(":")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return (1, 0, host, 0)
+    return (0, address.version, address, int(port) if port.isdigit() else 0)
+
+
+def build_recommendations(findings) -> list:
+    """Group port-exposure findings into one recommendation per title.
+
+    Args:
+        findings: Output of :func:`build_findings`.
+
+    Returns:
+        Dicts with title, severity, description, remediation, ``targets``
+        ("ip:port", numeric order, capped at 20) and ``extra_targets`` (how many
+        were cut). Groups are ordered by severity rank, then title.
+    """
+    groups = {}
+    for finding in findings or []:
+        if finding.get("source") != "port":
+            continue
+        key = (finding.get("title"), finding.get("severity"))
+        group = groups.setdefault(key, {
+            "title": finding.get("title"),
+            "severity": finding.get("severity"),
+            "description": finding.get("description", ""),
+            "remediation": finding.get("remediation", ""),
+            "targets": [],
+        })
+        target = f"{finding.get('ip')}:{finding.get('port')}"
+        if target not in group["targets"]:
+            group["targets"].append(target)
+
+    rank = {severity: index for index, severity in enumerate(_SEVERITIES)}
+    ordered = sorted(
+        groups.values(),
+        key=lambda group: (rank.get(group["severity"], len(_SEVERITIES)),
+                           group["title"] or ""),
+    )
+    recommendations = []
+    for group in ordered:
+        targets = sorted(group["targets"], key=_target_sort_key)
+        kept = targets[:20]
+        recommendations.append({
+            "title": group["title"],
+            "severity": group["severity"],
+            "description": group["description"],
+            "remediation": group["remediation"],
+            "targets": kept,
+            "extra_targets": len(targets) - len(kept),
+        })
+    return recommendations
 
 
 class HTMLReportGenerator:
@@ -152,7 +311,14 @@ class HTMLReportGenerator:
         """
         try:
             cursor = await self.db.connection.execute(
-                "SELECT local_address, remote_address, remote_classification, pid, process_name, status, collection_status, timestamp FROM active_connections WHERE scan_id = ?",
+                """
+                SELECT ac.local_address, ac.remote_address, ac.remote_classification,
+                       ac.pid, ac.process_name, ac.status, ac.collection_status,
+                       ac.timestamp, h.ip_address
+                FROM active_connections ac
+                LEFT JOIN hosts h ON ac.host_id = h.id
+                WHERE ac.scan_id = ?
+                """,
                 (scan_id,)
             )
             rows = await cursor.fetchall()
@@ -165,7 +331,9 @@ class HTMLReportGenerator:
                     "process_name": row[4],
                     "status": row[5],
                     # Stored observation time, not the report-generation time.
-                    "timestamp": (row[7] if row[7] and row[7] != "N/A" else "N/A")
+                    "timestamp": (row[7] if row[7] and row[7] != "N/A" else "N/A"),
+                    # Which host the socket came from; NULL for older rows.
+                    "host": row[8] if row[8] else "N/A",
                 }
                 for row in rows if row[6] == "success"
             ]
@@ -180,6 +348,8 @@ class HTMLReportGenerator:
                 collection_status = "failed"
             elif "permission_denied" in statuses:
                 collection_status = "permission_denied"
+            elif "no_service" in statuses:
+                collection_status = "no_service"
             elif "skipped" in statuses:
                 collection_status = "skipped"
             else:
@@ -227,11 +397,9 @@ class HTMLReportGenerator:
         online_cves = await self._get_online_cves_data(scan_id)
         port_data = await self.db.get_ports(scan_id)
 
-        # 1. Populate Recommendations & CVE Findings First (CVE severities feed the counts)
-        recommendations = []
+        # 1. Populate CVE findings first (CVE severities feed the counts)
         cve_findings = []
         for port_info in port_data:
-            port = port_info['port']
             banner = port_info['banner']
             service = port_info['service_name']
 
@@ -246,30 +414,30 @@ class HTMLReportGenerator:
                     "remediation": v['remediation']
                 })
 
-            # Check signatures for known port exposures
-            for port_sig in self.signatures.get("ports", []):
-                if port == port_sig["port"]:
-                    recommendations.append({
-                        "severity": port_sig["severity"],
-                        "title": port_sig["title"],
-                        "description": port_sig["description"]
-                    })
-
         # Calculate summary statistics
         total_hosts = len(hosts_data)
+        # "Alive" is what discovery actually established; "probed" can be much
+        # larger for a CIDR. Old databases have no hosts_probed: fall back to the
+        # number of stored hosts so they still report sensibly.
+        total_hosts_alive = sum(1 for host in hosts_data if host["is_alive"])
+        total_hosts_probed = scan_data.get("hosts_probed")
+        if total_hosts_probed is None:
+            total_hosts_probed = total_hosts
         total_open_ports = sum(h['open_ports_count'] for h in hosts_data)
-        # CVE findings count once per affected host/port match, matching the CVE table rows.
-        total_vulnerabilities = len(flat_vulnerabilities) + len(cve_findings)
+        # One findings list drives the total, the breakdown and the risk score.
+        # Port-exposure findings are included here for the first time, so totals
+        # differ from reports produced before this change.
+        findings = build_findings(flat_vulnerabilities, cve_findings, port_data, self.signatures)
+        total_vulnerabilities = len(findings)
 
-        # Calculate vulnerability breakdown by severity (web findings + CVE findings)
-        vuln_counts = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0, "INFO": 0}
-        for vuln in flat_vulnerabilities + cve_findings:
-            severity = (vuln.get("severity") or "INFO").strip().upper()
-            if severity in vuln_counts:
-                vuln_counts[severity] += 1
-            else:
-                # Default to INFO for unknown severities
-                vuln_counts["INFO"] += 1
+        # Recommendations are a grouped view of the port findings; they neither
+        # add to the total nor change the risk score.
+        recommendations = build_recommendations(findings)
+
+        # Calculate vulnerability breakdown by severity
+        vuln_counts = {severity: 0 for severity in _SEVERITIES}
+        for finding in findings:
+            vuln_counts[finding["severity"]] += 1
 
         # Calculate percentages for vulnerability breakdown chart
         vulnerability_breakdown = {}
@@ -294,24 +462,11 @@ class HTMLReportGenerator:
                 "color": color_map.get(severity, "#6B7280")
             }
 
-        # 2. Extract All Severities (Vulnerabilities + CVEs + Recommendations)
-        all_severities = []
-        for host_ip, vulns in vulnerabilities_by_host.items():
-            for vuln in vulns:
-                all_severities.append(vuln.get("severity", "LOW").upper())
-        for cve in cve_findings:
-            all_severities.append(cve.get("severity", "LOW").upper())
-        for rec in recommendations:
-            all_severities.append(rec.get("severity", "LOW").upper())
-
-        # 3. Determine Highest Severity & Dynamic Risk Metrics
-        
-        # Weighted vulnerability scoring
+        # 2. Weighted risk score from the SAME findings list. Online CVEs are
+        # deliberately excluded: they are OSINT context, not observed findings.
         weights = {"CRITICAL": 15, "HIGH": 8, "MEDIUM": 4, "LOW": 1, "INFO": 0.5}
-        total_score = 0
-        for severity in all_severities:
-            total_score += weights.get(severity.upper(), 0)
-            
+        total_score = sum(weights[finding["severity"]] for finding in findings)
+
         # Calculate score (cap at 100)
         risk_score = min(int(total_score * 1.5), 100)
         risk_percentage = risk_score
@@ -361,13 +516,50 @@ class HTMLReportGenerator:
             except (TypeError, ValueError) as exc:
                 logger.warning(f"Could not compute scan duration for scan {scan_id}: {exc}")
 
+        # Operator and recorded scope. Old scans have neither; the report says so
+        # rather than inventing values.
+        raw_scope = scan_data.get("scope")
+        scope_view = None
+        if raw_scope:
+            insecure = [
+                name for name in (
+                    "accept_invalid_certs",
+                    "accept_unknown_hosts",
+                    "allow_insecure_winrm_http",
+                )
+                if raw_scope.get(name)
+            ]
+            scope_view = {
+                "target": raw_scope.get("target"),
+                "excluded": ", ".join(raw_scope.get("exclude") or []) or "none",
+                "max_hosts": raw_scope.get("max_hosts") or "unlimited",
+                "rate": raw_scope.get("rate") or "unlimited",
+                "discovery": "On" if raw_scope.get("discovery") else "Off",
+                "offline": "Yes" if raw_scope.get("offline") else "No",
+                "credentialed": "Yes" if raw_scope.get("credentialed") else "No",
+                "authorized": "Yes" if raw_scope.get("authorized") else "No",
+                "insecure": ", ".join(insecure) if insecure else "None",
+            }
+
         # Prepare template data
         template_data = {
             "scan_id": scan_id,
+            "operator": scan_data.get("operator") or "not recorded",
+            "scope": scope_view,
             "target_range": scan_data["target_range"],
             "scan_date": scan_data["start_time"][:10] if scan_data["start_time"] else "Unknown",
             "total_hosts": total_hosts,
+            "total_hosts_alive": total_hosts_alive,
+            "total_hosts_probed": total_hosts_probed,
             "total_open_ports": total_open_ports,
+            "alive_hosts_count": total_hosts_alive,
+            "open_ports_total": total_open_ports,
+            "scan_status": scan_data.get("status"),
+            # Checks that could not run; shown so a skipped check never reads as clean.
+            "scan_notes": list(scan_data.get("notes") or []),
+            "report_state": report_state(
+                total_vulnerabilities, total_hosts_alive, total_open_ports
+            ),
             "total_vulnerabilities": total_vulnerabilities,
             "risk_level": risk_level,
             "risk_grade": risk_grade,

@@ -1,20 +1,37 @@
-# Runtime state (scan DB and logs) lives in the per-user data directory
-# (%LOCALAPPDATA%\SecAppliance or ~/.local/share/SecAppliance), not in the repo.
+# Runtime state (scan DB, logs, migration backups) lives in the per-user data
+# directory (%LOCALAPPDATA%\SecAppliance or ~/.local/share/SecAppliance), not in the repo.
 reports/
 *.log
+*.db
+*.db-journal
+*.db-wal
+*.db.bak*
+*.bak-v*
+
+# Last-resort data directory when no per-user dir is writable
+/SecAppliance/
+
+# Key material (tests generate certificates inside the pytest workdir only)
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+
+# Python
 __pycache__/
+*.py[cod]
 .venv/
 .pytest_cache/
-*.pyc
-*.pyo
-*.pyd
-.DS_Store
-*.mp4
+.coverage
+htmlcov/
 
 # Local scratch space and build artifacts
+.DS_Store
 .tmp/
 tmpdeps/
 tests_scratch/
 pytest_tmp/
+secappliance-smoke-*/
 build/
 dist/

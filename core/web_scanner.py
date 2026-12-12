@@ -4,11 +4,21 @@ import ssl
 import json
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Set, Tuple
-from datetime import datetime, timezone
 
 from utils.logger import logger
 from core.database import DatabaseManager
 from core.online_cve import lookup_with_cache
+from core.tls_scanner import (
+    analyze_certificate,
+    certificate_findings,
+    is_ip_address,
+    STATIC_LIMITATION,
+    cipher_findings,
+    protocol_findings,
+    scan_ciphers,
+    scan_limitations,
+    scan_protocols,
+)
 
 
 def _resolve_path(path: str) -> Path:
@@ -22,7 +32,7 @@ class WebScanner:
     #: Conventional HTTPS ports: assumed TLS without spending a probe handshake.
     KNOWN_TLS_PORTS = frozenset({443, 8443})
 
-    def __init__(self, db_manager: DatabaseManager, signatures_path: str = "config/signatures.json", timeout: int = 10, accept_invalid_certs: bool = False, tls_probe_timeout: float = 3.0, offline: bool = False):
+    def __init__(self, db_manager: DatabaseManager, signatures_path: str = "config/signatures.json", timeout: int = 10, accept_invalid_certs: bool = False, tls_probe_timeout: float = 3.0, offline: bool = False, web_concurrency: int = 20, rate_limiter=None):
         """
         Initialize the web scanner.
 
@@ -36,6 +46,8 @@ class WebScanner:
                 to detect HTTPS on ports other than 443/8443.
             offline: Skip the outbound CIRCL lookup for Server headers and rely on
                 the offline signature mapping only.
+            web_concurrency: Maximum hosts web-scanned at the same time.
+            rate_limiter: Shared limiter for new connection attempts.
         """
         self.db = db_manager
         self.timeout = aiohttp.ClientTimeout(total=timeout)
@@ -43,6 +55,8 @@ class WebScanner:
         self.accept_invalid_certs = accept_invalid_certs
         self.tls_probe_timeout = tls_probe_timeout
         self.offline = offline
+        self.web_concurrency = max(1, web_concurrency)
+        self.rate_limiter = rate_limiter
         # Outbound CIRCL request counters shared with the report's provenance note.
         self.lookup_stats: Dict[str, int] = {"calls": 0, "errors": 0}
         self.session: Optional[aiohttp.ClientSession] = None
@@ -50,6 +64,10 @@ class WebScanner:
         self._tls_cache: Dict[Tuple[str, int], bool] = {}
         # Track processed vulnerabilities to avoid duplicates
         self.processed_vulns: Set[Tuple[str, int, str]] = set()
+        # One local-capability warning per scanner instance, not per host.
+        self._tls_local_warned = False
+        # Checks that could not run, stored with the scan and shown in the report.
+        self.limitations: Set[str] = set()
 
     def _load_signatures(self, signatures_path: str) -> Dict[str, Any]:
         """
@@ -108,6 +126,8 @@ class WebScanner:
         context = self._get_ssl_context(verify=False)
         tls = False
         writer = None
+        if self.rate_limiter is not None:
+            await self.rate_limiter.acquire()
         try:
             _, writer = await asyncio.wait_for(
                 asyncio.open_connection(host, port, ssl=context, server_hostname=host),
@@ -156,6 +176,8 @@ class WebScanner:
 
         try:
             try:
+                if self.rate_limiter is not None:
+                    await self.rate_limiter.acquire()
                 async with self.session.get(url, ssl=ssl_context, allow_redirects=True) as response:
                     headers = response.headers
             except ssl.SSLCertVerificationError as cert_err:
@@ -164,6 +186,8 @@ class WebScanner:
                 # reported separately by check_ssl.
                 logger.warning(f"Certificate verification failed for {url} ({cert_err}). Retrying without verification.")
                 insecure_context = self._get_ssl_context(verify=False)
+                if self.rate_limiter is not None:
+                    await self.rate_limiter.acquire()
                 async with self.session.get(url, ssl=insecure_context, allow_redirects=True) as response:
                     headers = response.headers
 
@@ -229,70 +253,150 @@ class WebScanner:
         """
         findings = []
 
-        # First attempt a verified connection to surface certificate errors.
-        verify_context = ssl.create_default_context()
+        # Inspect the peer certificate first, with verification disabled:
+        # getpeercert() returns {} when verify_mode is CERT_NONE, so the DER form is
+        # the only way to learn the dates and the issuer/subject. Doing this first
+        # also means the date-bearing finding wins the dedup race below.
+        context = self._get_ssl_context(verify=False)
         try:
+            if self.rate_limiter is not None:
+                await self.rate_limiter.acquire()
+            _, writer = await asyncio.wait_for(
+                asyncio.open_connection(host, port, ssl=context), timeout=self.timeout.total
+            )
+            try:
+                # The stream transport exposes the TLS object as 'ssl_object'.
+                ssl_obj = writer.get_extra_info('ssl_object')
+                if ssl_obj:
+                    der = ssl_obj.getpeercert(binary_form=True)
+                    if der:
+                        self._inspect_certificate(findings, host, port, der)
+            finally:
+                writer.close()
+                try:
+                    await writer.wait_closed()
+                except Exception:
+                    pass
+        except Exception as e:
+            logger.debug(f"SSL certificate inspection failed for {host}:{port}: {e}")
+
+        # Then attempt a verified connection to surface the certificate errors that
+        # only the verification machinery can name (hostname, untrusted issuer).
+        verify_context = ssl.create_default_context()
+        verified = False
+        try:
+            if self.rate_limiter is not None:
+                await self.rate_limiter.acquire()
             _, writer = await asyncio.wait_for(
                 asyncio.open_connection(host, port, ssl=verify_context), timeout=self.timeout.total
             )
             writer.close()
-            await writer.wait_closed()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
             verified = True
         except ssl.SSLCertVerificationError as e:
-            verified = False
             error_type = self._classify_cert_error(e)
+            # A mismatch against an IP literal is expected noise: a healthy
+            # certificate for a hostname cannot match an address.
+            if error_type == "hostname_mismatch" and is_ip_address(host):
+                error_type = None
             if error_type:
                 self._add_ssl_finding(findings, host, port, error_type)
         except Exception:
-            # The handshake never completed (refused, timeout, protocol error), so
-            # the certificate was not verified. Proceed to the unverified probe so
-            # certificate details can still be reported.
-            verified = False
-
-        # Grab certificate details with an unverified probe so expiration and
-        # self-signed status can be reported even when validation fails.
-        context = ssl.create_default_context()
-        context.check_hostname = False
-        context.verify_mode = ssl.CERT_NONE
-
-        try:
-            _, writer = await asyncio.wait_for(
-                asyncio.open_connection(host, port, ssl=context), timeout=self.timeout.total
-            )
-            ssl_obj = writer.get_extra_info('sslobject')
-            if ssl_obj:
-                cert = ssl_obj.getpeercert()
-                if cert:
-                    # Check expiration
-                    not_after = cert.get('notAfter')
-                    if not_after:
-                        try:
-                            expiry_date = datetime.strptime(not_after, '%b %d %H:%M:%S %Y %Z')
-                            if expiry_date.tzinfo is None:
-                                # cert notAfter is GMT; strptime %Z yields a naive value
-                                expiry_date = expiry_date.replace(tzinfo=timezone.utc)
-                            now = datetime.now(timezone.utc)
-                            if expiry_date < now:
-                                days_expired = (now - expiry_date).days
-                                self._add_ssl_finding(findings, host, port, "expired_certificate", {"days": days_expired})
-                        except ValueError:
-                            pass
-
-                    # Self-signed check
-                    issuer = dict(x[0] for x in cert.get('issuer', []))
-                    subject = dict(x[0] for x in cert.get('subject', []))
-                    if issuer == subject:
-                        self._add_ssl_finding(findings, host, port, "self_signed_certificate")
-
-            writer.close()
-            await writer.wait_closed()
-        except Exception as e:
-            logger.debug(f"SSL check failed for {host}:{port}: {e}")
+            # The handshake never completed (refused, timeout, protocol error).
+            pass
 
         if not verified:
             logger.warning(f"TLS certificate validation failed for {host}:{port}")
 
+        # Protocol versions: three-state results, so a flaky port or a local
+        # OpenSSL that cannot speak TLS 1.0/1.1 never produces a false all-clear.
+        try:
+            protocol_result = await self.scan_protocols(host, port)
+        except Exception as exc:  # never let this sink the whole port
+            logger.debug(f"TLS protocol probe failed for {host}:{port}: {exc}")
+            protocol_result = None
+        if protocol_result:
+            for finding in protocol_findings(protocol_result):
+                self._add_ssl_finding(
+                    findings, host, port, finding["type"], dict(finding["extra"])
+                )
+            self._warn_local_capability(protocol_result)
+
+        # Weak cipher groups: only probed once TLS 1.2 is confirmed, and groups
+        # this machine cannot offer are reported as limitations, never as clean.
+        cipher_result = None
+        if protocol_result:
+            try:
+                cipher_result = await self.scan_ciphers(host, port, protocol_result)
+            except Exception as exc:  # never let this sink the whole port
+                logger.debug(f"TLS cipher probe failed for {host}:{port}: {exc}")
+        if cipher_result:
+            for finding in cipher_findings(cipher_result):
+                self._add_ssl_finding(
+                    findings, host, port, finding["type"], dict(finding["extra"])
+                )
+
+        self._record_limitations(
+            scan_limitations(host, port, protocol_result, cipher_result)
+        )
+        self._record_limitations([STATIC_LIMITATION], log=False)
+
         return findings
+
+    async def scan_ciphers(self, host: str, port: int, protocol_result: dict) -> dict:
+        """Probe the weak cipher groups on this port (thin wrapper for faking)."""
+        return await scan_ciphers(
+            host, port, protocol_result, self.timeout.total, limiter=self.rate_limiter
+        )
+
+    def _record_limitations(self, notes: List[str], log: bool = True) -> None:
+        """Remember checks that could not run; log each distinct one once."""
+        for note in notes:
+            if note in self.limitations:
+                continue
+            self.limitations.add(note)
+            # TLS 1.0/1.1 capability already has its own warning (_warn_local_capability).
+            if log and not note.startswith("TLS 1.0/1.1 checks are unavailable"):
+                logger.warning(note)
+
+    async def scan_protocols(self, host: str, port: int) -> dict:
+        """Probe TLS 1.0-1.3 on this port (thin wrapper for easy faking)."""
+        return await scan_protocols(
+            host, port, self.timeout.total, limiter=self.rate_limiter
+        )
+
+    def _warn_local_capability(self, protocol_result: dict) -> None:
+        """Warn once per scanner when the local OpenSSL cannot speak a version."""
+        if self._tls_local_warned:
+            return
+        details = protocol_result.get("details") or {}
+        unavailable = sorted(
+            protocol for protocol, detail in details.items()
+            if isinstance(detail, str) and detail.startswith("local OpenSSL")
+        )
+        if not unavailable:
+            return
+        self._tls_local_warned = True
+        logger.warning(
+            "TLS 1.0/1.1 checks are unavailable on this machine's OpenSSL; "
+            "those results are not an all-clear. (%s)", ", ".join(unavailable)
+        )
+
+    def _inspect_certificate(self, findings: List, host: str, port: int, der: bytes) -> None:
+        """Report everything the certificate itself proves, via tls_scanner."""
+        try:
+            facts = analyze_certificate(der, host)
+        except ValueError as e:
+            logger.debug(f"Could not parse the peer certificate for {host}:{port}: {e}")
+            return
+
+        for finding in certificate_findings(facts):
+            self._add_ssl_finding(
+                findings, host, port, finding["type"], dict(finding["extra"])
+            )
 
     def _add_ssl_finding(self, findings: List, host: str, port: int, error_type: str, extra: Dict = None):
         """Helper to add SSL finding from signatures."""
@@ -305,9 +409,55 @@ class WebScanner:
             return
 
         self.processed_vulns.add(dedup_key)
+        extra = extra or {}
+        not_after = extra.get("not_after")
+        days_left = extra.get("days_left")
+        days_ago = extra.get("days_ago")
+
+        # Both numbers are computed once, in tls_scanner.analyze_certificate; this
+        # method only phrases them, and adds the evidence for the newer checks.
         description = sig["description"]
-        if error_type == "expired_certificate" and extra:
-            description = f"{description} (Expired {extra['days']} days ago)"
+        if days_ago is not None:
+            # Fix 1 wording, for every finding derived while expired: an expired
+            # certificate says how long ago it expired, not "days left".
+            description = (
+                f"{description} (certificate expired on {not_after}, "
+                f"{days_ago} days ago)."
+            )
+        elif error_type in ("self_signed_certificate", "expiring_soon") and not_after:
+            description = (
+                f"{description} (certificate expires on {not_after}, "
+                f"{days_left} days left)."
+            )
+        elif error_type == "hostname_mismatch":
+            covered = list(extra.get("san_dns") or []) + list(extra.get("san_ip") or [])
+            description = (
+                f"{description} (certificate covers: "
+                f"{', '.join(covered) if covered else 'no names'})."
+            )
+        elif error_type == "weak_key":
+            key_type = extra.get("key_type") or "unknown"
+            key_size = extra.get("key_size")
+            detail = f"{key_type} {key_size}-bit key" if key_size else f"{key_type} key"
+            description = f"{description} ({detail})."
+        elif error_type == "weak_signature_algorithm":
+            description = (
+                f"{description} (signature algorithm "
+                f"{extra.get('signature_algorithm')})."
+            )
+        elif error_type == "tls_1_0_enabled":
+            description = f"{description} (server completed a TLS 1.0 handshake)."
+        elif error_type == "tls_1_1_enabled":
+            description = f"{description} (server completed a TLS 1.1 handshake)."
+        elif error_type.startswith("weak_cipher_") and extra.get("cipher"):
+            description = (
+                f"{description} (server negotiated {extra['cipher']} in a "
+                f"TLS 1.2 handshake)."
+            )
+        elif error_type == "no_modern_tls":
+            description = (
+                f"{description} (TLS 1.2 and TLS 1.3 handshakes were both rejected)."
+            )
 
         findings.append({
             "type": "ssl_error",
@@ -317,7 +467,11 @@ class WebScanner:
             "remediation": sig["remediation"],
             "host": f"{host}:{port}",
             "port": port,
-            "protocol": "https"
+            "protocol": "https",
+            # Certificate metadata parsed from the DER form (None when unknown).
+            "not_after": not_after,
+            "days_left": days_left,
+            "days_ago": days_ago,
         })
 
     async def scan_host(self, host: str, ports: List[int], scan_id: int) -> None:
@@ -422,14 +576,22 @@ class WebScanner:
             except Exception as e:
                 logger.error(f"Error scanning {url}: {e}")
 
-    async def scan_targets(self, targets: List[str], ports: List[int] = None, scan_id: int = None) -> None:
+    async def scan_targets(self, targets: List[str], ports: List[int] = None,
+                           scan_id: int = None, scanned_ports: Optional[set] = None) -> None:
         """
         Scan the hosts stored for a scan for web vulnerabilities.
 
+        Only ports that are known to be open, or that the port scan never
+        covered, are tested: probing every requested web port on every stored
+        host spent the full TLS/HTTP timeouts on closed ports.
+
         Args:
             targets: Retained for API compatibility; no longer used for discovery.
-            ports: List of ports to scan (default: [80, 443, 8080, 8443]).
+            ports: Requested web ports (default: [80, 443, 8080, 8443]).
             scan_id: The ID of the scan to associate results with.
+            scanned_ports: The ports the port scan covered. Ports outside this
+                set are always tested, so `-p 1-1024 -w 8080` still checks 8080.
+                When None every requested port is treated as not covered.
 
         Raises:
             ValueError: If scan_id is None.
@@ -443,6 +605,8 @@ class WebScanner:
         if not self.session:
             raise RuntimeError("WebScanner must be used as an async context manager.")
 
+        covered = set() if scanned_ports is None else set(scanned_ports)
+
         hosts = await self.db.get_hosts(scan_id)
         if not hosts:
             logger.warning(f"No hosts stored for scan {scan_id}; nothing to web-scan.")
@@ -450,8 +614,33 @@ class WebScanner:
                 await self.db.record_online_lookup(scan_id, calls=0, errors=0, disabled=True)
             return
 
-        for row in hosts:
-            await self.scan_host(row["ip_address"], ports, scan_id)
+        open_ports_by_host = await self.db.get_open_port_numbers(scan_id)
+        semaphore = asyncio.Semaphore(self.web_concurrency)
+
+        async def scan_one(host_row: Dict[str, Any]) -> None:
+            if not host_row["is_alive"]:
+                return
+            open_ports = open_ports_by_host.get(host_row["id"], set())
+            candidates = [
+                port for port in ports
+                if port in open_ports or port not in covered
+            ]
+            if not candidates:
+                logger.debug(
+                    f"Host {host_row['ip_address']} has no open or uncovered web ports; skipping"
+                )
+                return
+            async with semaphore:
+                try:
+                    # Ports inside a host stay sequential, which keeps the dedup
+                    # set and the lookup counters simple.
+                    await self.scan_host(host_row["ip_address"], candidates, scan_id)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    logger.error(f"Web scan failed for {host_row['ip_address']}: {e}")
+
+        await asyncio.gather(*(scan_one(row) for row in hosts))
 
         # Merge this layer's request counters into the scan's provenance record.
         try:

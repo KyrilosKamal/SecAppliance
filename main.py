@@ -2,9 +2,11 @@
 SecAppliance Command Line Interface.
 """
 import asyncio
+import getpass
 import sys
 import os
 import logging
+import tempfile
 from enum import Enum
 from pathlib import Path
 from typing import Optional, List
@@ -14,13 +16,15 @@ import typer
 from rich.console import Console
 
 from core.database import DatabaseManager
-from core.network_scanner import NetworkScanner
+from core.network_scanner import NetworkScanner, is_multi_host
+from utils.scope import build_scope, count_hosts, is_excluded, is_internal_target, parse_excludes
+from utils.rate_limit import make_limiter
 from core.web_scanner import WebScanner
 from core.report_generator import HTMLReportGenerator
 from utils.logger import attach_file_handler, logger
 
 #: Single source of truth for the release version (also printed by --version).
-__version__ = "2.3.1"
+__version__ = "2.6.0"
 
 
 class AuthType(str, Enum):
@@ -39,20 +43,84 @@ else:
     console = Console()
 
 
-def get_app_data_dir() -> Path:
-    """Return the per-user data directory, creating it if needed.
+class DataDirError(Exception):
+    """An explicitly configured data directory cannot be used."""
 
-    Uses platformdirs when installed (~/.local/share/SecAppliance on Linux) and
-    falls back to ~/.secappliance, so state never depends on the working
-    directory the command happens to be run from.
+    def __init__(self, path: Path, reason: str):
+        super().__init__(f"{path}: {reason}")
+        self.path = path
+        self.reason = reason
+
+
+#: Set once, so the "using SECAPPLIANCE_DATA_DIR" line is logged a single time.
+_data_dir_logged = False
+
+
+def get_app_data_dir() -> Path:
+    """Return the directory holding the scan database, log and backups.
+
+    ``SECAPPLIANCE_DATA_DIR`` wins when set to a non-blank value: it is resolved
+    (``~`` expanded, relative paths made absolute) and created, and an unusable
+    value raises :class:`DataDirError` instead of falling back — an explicit
+    choice must never be silently overridden.
+
+    Without it, the platform directory is tried (~/.local/share/SecAppliance on
+    Linux, %LOCALAPPDATA%\\SecAppliance on Windows), then ~/.secappliance, then a
+    directory under the system temp directory. Each fallback is logged so the
+    change of location is visible, and a directory that cannot be created is
+    skipped rather than aborting the run.
     """
+    global _data_dir_logged
+    configured = os.environ.get("SECAPPLIANCE_DATA_DIR")
+    if configured and configured.strip():
+        target = Path(configured.strip()).expanduser().resolve()
+        try:
+            # Keep scan data private to the owner. Windows ignores the mode bit.
+            target.mkdir(parents=True, exist_ok=True, mode=0o700)
+            probe = target / ".write_check"
+            probe.write_text("", encoding="utf-8")
+            probe.unlink()
+        except OSError as exc:
+            raise DataDirError(target, str(exc)) from exc
+        if not _data_dir_logged:
+            logger.info(f"Using data directory from SECAPPLIANCE_DATA_DIR: {target}")
+            _data_dir_logged = True
+        return target
+
+    candidates: List[Path] = []
     try:
         import platformdirs
-        data_dir = Path(platformdirs.user_data_dir("SecAppliance"))
-    except ImportError:
-        data_dir = Path.home() / ".secappliance"
-    data_dir.mkdir(parents=True, exist_ok=True)
-    return data_dir
+        candidates.append(Path(platformdirs.user_data_dir("SecAppliance")))
+    except Exception:
+        # platformdirs is optional; without it the fallbacks below are used.
+        pass
+    candidates.append(Path.home() / ".secappliance")
+    candidates.append(Path(tempfile.gettempdir()) / "SecAppliance")
+
+    for index, candidate in enumerate(candidates):
+        try:
+            # Keep scan data private to the owner. Windows ignores the mode bit.
+            candidate.mkdir(parents=True, exist_ok=True, mode=0o700)
+            # Creation can succeed on an existing but unwritable directory, so
+            # prove writability before committing to this path.
+            probe = candidate / ".write_check"
+            probe.write_text("", encoding="utf-8")
+            probe.unlink()
+        except OSError as exc:
+            logger.warning(f"Data directory {candidate} is not usable ({exc}); trying the next fallback")
+            continue
+        if index == len(candidates) - 1:
+            logger.warning(
+                f"Scan data will be stored in a temporary location: {candidate}. "
+                "It may be cleared by the operating system."
+            )
+        elif index:
+            logger.warning(f"Using fallback data directory: {candidate}")
+        return candidate
+
+    fallback = candidates[-1]
+    logger.warning(f"No writable data directory found; using {fallback}")
+    return fallback
 
 
 def get_db_path() -> Path:
@@ -70,6 +138,21 @@ def _version_callback(value: bool) -> None:
     if value:
         typer.echo(f"SecAppliance {__version__}")
         raise typer.Exit()
+
+
+def _resolve_operator(value: Optional[str]) -> str:
+    """Return the operator name recorded with the scan.
+
+    Uses the explicit value when given, otherwise the OS user. Control
+    characters are dropped, the result is stripped and capped at 64 characters.
+    """
+    if value is None:
+        try:
+            value = getpass.getuser()
+        except Exception:
+            value = "unknown"
+    cleaned = "".join(ch for ch in str(value) if ch.isprintable()).strip()
+    return cleaned[:64] or "unknown"
 
 
 def parse_ports(port_string: str) -> List[int]:
@@ -98,6 +181,15 @@ def parse_ports(port_string: str) -> List[int]:
                 console.print(f"[red]Error: Invalid port '{part}'. Please provide an integer between 1 and 65535.[/red]")
                 raise typer.Exit(code=1)
     return ports_list
+
+
+async def _store_limitations(db, scan_id, web_scanner) -> None:
+    """Persist the checks the web scan could not run (never raises)."""
+    notes = sorted(getattr(web_scanner, "limitations", None) or [])
+    try:
+        await db.record_scan_notes(scan_id, notes)
+    except Exception as exc:  # reporting aid only; must not mask the scan result
+        logger.warning(f"Could not record scan limitations: {exc}")
 
 
 @app.command()
@@ -142,6 +234,30 @@ def scan(
     offline: bool = typer.Option(
         False, "--offline", help="Disable online CVE lookups (no banner data leaves the machine) and rely solely on the local signature database."
     ),
+    no_discovery: bool = typer.Option(
+        False, "--no-discovery", help="Store every address in the target range, even ones that do not answer. Restores the previous behaviour."
+    ),
+    discovery_timeout: float = typer.Option(
+        2.0, "--discovery-timeout", help="Seconds to wait for a host to answer during discovery (must be greater than 0)."
+    ),
+    creds_all_hosts: bool = typer.Option(
+        False, "--creds-all-hosts", help="Send credentials to every alive host that exposes the auth service. Required when scanning a range with -u."
+    ),
+    exclude: List[str] = typer.Option(
+        [], "--exclude", help="Address or CIDR to leave out of the scan. Repeatable."
+    ),
+    max_hosts: int = typer.Option(
+        0, "--max-hosts", help="Refuse to scan when the target expands to more than this many hosts (0 = unlimited)."
+    ),
+    i_have_authorization: bool = typer.Option(
+        False, "--i-have-authorization", help="Attest that you are authorised to scan this target. This is recorded in the report as an attestation; it is not a technical block."
+    ),
+    rate: float = typer.Option(
+        0.0, "--rate", help="Maximum new outbound connection attempts per second across the whole run. Counts connection attempts, not packets."
+    ),
+    operator: Optional[str] = typer.Option(
+        None, "--operator", help="Name recorded in the report as the person who ran the scan. Defaults to the OS user."
+    ),
 ):
     """
     Scan a target network for vulnerabilities.
@@ -150,29 +266,85 @@ def scan(
     SECAPPLIANCE_PASSWORD environment variable, or prompted for without echo when
     that variable is unset.
     """
-    # Configure logging
-    attach_file_handler(logger, get_log_path())
+    # Configure the logger's level first: this touches no filesystem.
     log_level = logging.DEBUG if verbose else logging.INFO
     logger.setLevel(log_level)
     for handler in logger.handlers:
         handler.setLevel(log_level)
 
-    # Parse web ports
-    try:
-        web_ports_list = parse_ports(web_ports)
-    except typer.Exit:
-        console.print("[red]Error: Invalid web port list. Please provide comma-separated integers.[/red]")
-        raise
+    # Parse web ports. parse_ports prints a specific message and raises
+    # typer.Exit itself, so this must not be wrapped: catching it here printed a
+    # second, generic error after the real one.
+    web_ports_list = parse_ports(web_ports)
 
-    # Parse port ranges
+    # Parse port ranges. typer.Exit subclasses RuntimeError, so it has to be
+    # re-raised ahead of the generic handler; otherwise the specific message was
+    # followed by an empty "Error parsing ports:".
     try:
         ports_list = parse_ports(ports)
-        if not ports_list:
-            console.print("[red]Error: No ports specified for scanning.[/red]")
-            raise typer.Exit(code=1)
+    except typer.Exit:
+        raise
     except Exception as e:
         console.print(f"[red]Error parsing ports: {e}[/red]")
         raise typer.Exit(code=1)
+
+    if not ports_list:
+        console.print("[red]Error: No ports specified for scanning.[/red]")
+        raise typer.Exit(code=1)
+
+    # Validate the discovery timeout here, with the other argument checks and
+    # before any filesystem access.
+    if discovery_timeout <= 0:
+        console.print("[red]Error: --discovery-timeout must be greater than 0.[/red]")
+        raise typer.Exit(code=1)
+
+    # Scope validation, in order, all before any filesystem access or prompt.
+    if max_hosts < 0:
+        console.print("[red]Error: --max-hosts must be 0 (unlimited) or greater.[/red]")
+        raise typer.Exit(code=1)
+
+    if rate < 0:
+        console.print("[red]Error: --rate must be 0 (unlimited) or greater.[/red]")
+        raise typer.Exit(code=1)
+
+    # One limiter for the whole run; None means no pacing and no per-attempt cost.
+    rate_limiter = make_limiter(rate)
+
+    try:
+        exclude_networks = parse_excludes(exclude)
+    except ValueError as exc:
+        console.print(f"[red]Error: {exc}[/red]")
+        raise typer.Exit(code=1)
+
+    if not i_have_authorization and not is_internal_target(target):
+        console.print(
+            "[red]Error: target is outside internal ranges. Pass "
+            "--i-have-authorization to attest that you are authorised to scan it.[/red]"
+        )
+        raise typer.Exit(code=1)
+
+    # Credentials for a range go to every host that looks like it runs the auth
+    # service, so require an explicit opt-in. This looks at the target BEFORE
+    # excludes are applied: an exclusion must never widen credential use.
+    if username and not creds_all_hosts and is_multi_host(target):
+        console.print(
+            "[red]Error: credentials would be sent to every host in the range. "
+            "Pass --creds-all-hosts to confirm.[/red]"
+        )
+        raise typer.Exit(code=1)
+
+    if not is_multi_host(target) and is_excluded(target, exclude_networks):
+        console.print("[red]Error: target is excluded.[/red]")
+        raise typer.Exit(code=1)
+
+    if max_hosts > 0:
+        counted = count_hosts(target, exclude_networks, max_hosts)
+        if counted > max_hosts:
+            console.print(
+                f"[red]Error: target expands to more than {max_hosts} hosts. "
+                "Narrow the target, add --exclude, or raise --max-hosts.[/red]"
+            )
+            raise typer.Exit(code=1)
 
     # Credentials never come from the command line: a --password flag would leak
     # the secret into the process list and shell history. Read the environment
@@ -196,6 +368,39 @@ def scan(
             "auth_type": auth_type.value
         }
 
+    # Only now that every argument has been validated do we touch the
+    # filesystem: open the log file, create the output directory and scan.
+    try:
+        attach_file_handler(logger, get_log_path())
+    except DataDirError as exc:
+        # An explicitly chosen data directory that is unusable is an error, not
+        # something to silently replace with another location.
+        console.print(
+            f"[red]Error: SECAPPLIANCE_DATA_DIR is not usable: "
+            f"{exc.path} ({exc.reason}).[/red]"
+        )
+        raise typer.Exit(code=1)
+
+    operator_name = _resolve_operator(operator)
+    scope_dict = build_scope(
+        target=target,
+        exclude=exclude,
+        max_hosts=max_hosts,
+        rate=rate,
+        discovery=not no_discovery,
+        discovery_timeout=discovery_timeout,
+        offline=offline,
+        credentialed=credentials is not None,
+        auth_type=credentials["auth_type"] if credentials else None,
+        creds_all_hosts=creds_all_hosts,
+        authorized=i_have_authorization,
+        web_ports=web_ports_list,
+        ports_count=len(ports_list),
+        allow_insecure_winrm_http=allow_insecure_winrm_http,
+        accept_invalid_certs=accept_invalid_certs,
+        accept_unknown_hosts=accept_unknown_hosts,
+    )
+
     # Ensure output directory exists
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -209,7 +414,10 @@ def scan(
         scan_id = None
         try:
             # Create scan record
-            scan_id = await db.create_scan(target, cve_mode="offline" if offline else "online")
+            scan_id = await db.create_scan(
+                target, cve_mode="offline" if offline else "online",
+                operator=operator_name, scope=scope_dict,
+            )
             console.print(f"[green]Scan started with ID: {scan_id}[/green]")
             if offline:
                 console.print("[cyan]Offline mode: CIRCL lookups disabled, using local signatures only.[/cyan]")
@@ -226,15 +434,29 @@ def scan(
                 force=force,
                 allow_insecure_winrm_http=allow_insecure_winrm_http,
                 offline=offline,
+                discovery=not no_discovery,
+                discovery_timeout=discovery_timeout,
+                creds_all_hosts=creds_all_hosts,
+                exclude=exclude_networks,
+                rate_limiter=rate_limiter,
             )
             await network_scanner.scan_targets([target], scan_id, ports_list, credentials)
 
             # Web scan
             console.print("[cyan]Starting web scan...[/cyan]")
             async with WebScanner(
-                db, accept_invalid_certs=accept_invalid_certs, offline=offline
+                db, accept_invalid_certs=accept_invalid_certs, offline=offline,
+                rate_limiter=rate_limiter,
             ) as web_scanner:
-                await web_scanner.scan_targets([target], ports=web_ports_list, scan_id=scan_id)
+                try:
+                    await web_scanner.scan_targets(
+                        [target], ports=web_ports_list, scan_id=scan_id,
+                        scanned_ports=set(ports_list),
+                    )
+                finally:
+                    # Recorded even when the scan fails part-way, so the report
+                    # never implies a skipped check passed.
+                    await _store_limitations(db, scan_id, web_scanner)
 
             # Mark the scan complete before generating the report so the recorded
             # duration reflects the actual scan time.

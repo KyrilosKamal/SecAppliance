@@ -110,6 +110,90 @@
       "severity": "Medium",
       "description": "SSL certificate is issued by an unknown or untrusted Certificate Authority.",
       "remediation": "Install the proper intermediate certificates or use a certificate from a trusted CA."
+    },
+    {
+      "type": "expiring_soon",
+      "title": "SSL Certificate Expiring Soon",
+      "severity": "Low",
+      "description": "SSL certificate expires within 30 days and will stop being trusted after that date.",
+      "remediation": "Renew the SSL certificate before it expires and automate renewal where possible."
+    },
+    {
+      "type": "weak_key",
+      "title": "Weak SSL Key",
+      "severity": "High",
+      "description": "SSL certificate uses a key that is too small for current standards (RSA below 2048 bits, EC below 224 bits, or DSA).",
+      "remediation": "Reissue the certificate with an RSA key of at least 2048 bits or an EC key of at least 256 bits."
+    },
+    {
+      "type": "weak_signature_algorithm",
+      "title": "Weak SSL Signature Algorithm",
+      "severity": "Medium",
+      "description": "SSL certificate is signed with a deprecated hash algorithm (SHA-1 or MD5).",
+      "remediation": "Reissue the certificate using a SHA-256 (or stronger) signature."
+    },
+    {
+      "type": "tls_1_0_enabled",
+      "title": "TLS 1.0 Enabled",
+      "severity": "Medium",
+      "description": "Server accepts obsolete TLS 1.0 connections.",
+      "remediation": "Disable TLS 1.0 and require TLS 1.2 or newer."
+    },
+    {
+      "type": "tls_1_1_enabled",
+      "title": "TLS 1.1 Enabled",
+      "severity": "Medium",
+      "description": "Server accepts obsolete TLS 1.1 connections.",
+      "remediation": "Disable TLS 1.1 and require TLS 1.2 or newer."
+    },
+    {
+      "type": "no_modern_tls",
+      "title": "No Modern TLS Support",
+      "severity": "High",
+      "description": "Server rejected both TLS 1.2 and TLS 1.3 handshakes.",
+      "remediation": "Enable TLS 1.2 and TLS 1.3 on the server."
+    },
+    {
+      "type": "weak_cipher_null",
+      "title": "NULL Cipher Suite Accepted",
+      "severity": "High",
+      "description": "Server negotiates NULL cipher suites, which provide no encryption.",
+      "remediation": "Disable all NULL (eNULL) cipher suites on the server."
+    },
+    {
+      "type": "weak_cipher_export",
+      "title": "Export-Grade Cipher Suite Accepted",
+      "severity": "High",
+      "description": "Server negotiates deliberately weakened export-grade cipher suites (FREAK/Logjam class).",
+      "remediation": "Disable all EXPORT cipher suites on the server."
+    },
+    {
+      "type": "weak_cipher_anon",
+      "title": "Anonymous Cipher Suite Accepted",
+      "severity": "High",
+      "description": "Server negotiates anonymous cipher suites that do not authenticate the server, enabling man-in-the-middle attacks.",
+      "remediation": "Disable all anonymous (aNULL) cipher suites on the server."
+    },
+    {
+      "type": "weak_cipher_rc4",
+      "title": "RC4 Cipher Suite Accepted",
+      "severity": "High",
+      "description": "Server negotiates RC4 cipher suites, which have practical biases and are prohibited by RFC 7465.",
+      "remediation": "Disable all RC4 cipher suites on the server."
+    },
+    {
+      "type": "weak_cipher_des",
+      "title": "Single DES Cipher Suite Accepted",
+      "severity": "High",
+      "description": "Server negotiates single-DES cipher suites with a 56-bit key that can be brute-forced.",
+      "remediation": "Disable all DES cipher suites on the server."
+    },
+    {
+      "type": "weak_cipher_3des",
+      "title": "3DES Cipher Suite Accepted",
+      "severity": "Medium",
+      "description": "Server negotiates 3DES cipher suites, which are vulnerable to Sweet32 birthday attacks on long-lived connections.",
+      "remediation": "Disable 3DES cipher suites and prefer AES-GCM or ChaCha20-Poly1305."
     }
   ]
 }

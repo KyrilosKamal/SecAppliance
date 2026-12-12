@@ -1,4 +1,5 @@
 import logging
+import os
 import sys
 from pathlib import Path
 from colorama import Fore, Style, init
@@ -15,10 +16,47 @@ COLORS = {
     'CRITICAL': Fore.RED + Style.BRIGHT,
 }
 
+
+def use_color(stream, environ=None) -> bool:
+    """Return True when ANSI colours should be written to ``stream``.
+
+    Args:
+        stream: Output stream the handler writes to.
+        environ: Mapping to consult for NO_COLOR; defaults to os.environ.
+
+    Returns:
+        False when NO_COLOR is set and non-empty, when the stream has no
+        isatty(), or when isatty() returns False. True otherwise.
+    """
+    env = os.environ if environ is None else environ
+    if env.get("NO_COLOR"):
+        return False
+
+    isatty = getattr(stream, "isatty", None)
+    if not callable(isatty):
+        return False
+    try:
+        return bool(isatty())
+    except Exception:
+        # A stream whose isatty() raises is not a terminal we can colour.
+        return False
+
+
 class ColoredFormatter(logging.Formatter):
-    """Custom formatter to add colors to log levels."""
+    """Formatter that colours log levels only for terminals.
+
+    ANSI codes in a pipe or a file are noise, so the decision is taken per
+    handler stream rather than unconditionally.
+    """
+
+    def __init__(self, *args, stream=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.stream = stream
+
     def format(self, record):
         log_message = super().format(record)
+        if self.stream is None or not use_color(self.stream):
+            return log_message
         return COLORS.get(record.levelname, '') + log_message + Style.RESET_ALL
 
 LOG_FORMAT = '%(asctime)s - %(name)s - %(levelname)s - %(message)s'
@@ -47,10 +85,13 @@ def setup_logger(name: str = 'secappliance', level: int = logging.INFO) -> loggi
     if logger.handlers:
         return logger
 
-    # Console handler with color
+    # Console handler with color; the formatter decides per stream whether ANSI
+    # codes are appropriate.
     console_handler = logging.StreamHandler(sys.stdout)
     console_handler.setLevel(level)
-    console_handler.setFormatter(ColoredFormatter(fmt=LOG_FORMAT, datefmt=LOG_DATE_FORMAT))
+    console_handler.setFormatter(
+        ColoredFormatter(fmt=LOG_FORMAT, datefmt=LOG_DATE_FORMAT, stream=console_handler.stream)
+    )
     logger.addHandler(console_handler)
 
     return logger
