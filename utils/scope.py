@@ -180,7 +180,8 @@ def build_scope(*, target: str, exclude, max_hosts: int, rate: float,
                 credentialed: bool, auth_type, creds_all_hosts: bool,
                 authorized: bool, web_ports, ports_count: int,
                 allow_insecure_winrm_http: bool, accept_invalid_certs: bool,
-                accept_unknown_hosts: bool, resolved_addresses=None) -> dict:
+                accept_unknown_hosts: bool, resolved_addresses=None,
+                discovery_ports=()) -> dict:
     """Build the scope record stored with a scan.
 
     Contains only scan parameters: never credentials, never the username, never
@@ -207,4 +208,7 @@ def build_scope(*, target: str, exclude, max_hosts: int, rate: float,
         # empty for IP/CIDR targets. Recorded so the report shows exactly
         # which addresses were in scope (SEC-02).
         "resolved_addresses": list(resolved_addresses or []),
+        # Effective discovery probe set (defaults + --discovery-ports
+        # + web ports, NET-01); empty in records from older versions.
+        "discovery_ports": [int(port) for port in discovery_ports],
     }

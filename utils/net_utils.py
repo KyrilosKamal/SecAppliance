@@ -76,3 +76,22 @@ def classify_ip(ip_str: str) -> str:
         return "WAN"
     except ValueError:
         return "UNKNOWN"
+
+
+def format_target(host, port=None) -> str:
+    """Display form of a host[:port] target (INV-04).
+
+    IPv6 literals are bracketed (``[2001:db8::1]:443``, zone ids
+    percent-encoded) so the port separator is unambiguous; IPv4 and
+    hostnames keep ``host:port``. Raw ip/port fields elsewhere are
+    unchanged — this is display only. Without a port, the host is
+    returned as-is (unbracketed).
+    """
+    text = str(host if host is not None else "").strip()
+    if text.startswith("[") and text.endswith("]"):
+        text = text[1:-1]
+    if not port:
+        return text
+    if ":" in text:  # IPv6 literal (zone id %eth0 -> %25eth0)
+        return f"[{text.replace('%', '%25')}]:{port}"
+    return f"{text}:{port}"
