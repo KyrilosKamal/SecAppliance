@@ -7,9 +7,23 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
 
 ## [Unreleased]
 
-Packaging and presentation only; no scanner behaviour or defaults changed.
-
 ### Added
+- **JSON and SARIF report formats** (`--format html|json|sarif|all`,
+  default `html`, unchanged): all formats are built from the same findings
+  list as the HTML report, so totals, breakdown and risk score always
+  agree, and `--format all` writes them with one
+  `Report_<scan_id>_<timestamp>` stem. The JSON report is versioned
+  (`schema_version: 1`) and carries scan metadata, summary, findings,
+  recommendations, offline/online CVE findings, scan limitations,
+  collection status and the hosts/ports inventory. The SARIF 2.1.0 report
+  deduplicates rules by finding title, maps CRITICAL/HIGH → `error`,
+  MEDIUM → `warning`, LOW/INFO → `note`, and locates each result at the
+  affected `ip:port` URI (no fabricated file paths or line numbers).
+  Neither format contains credentials.
+- **`--fail-on critical|high|medium|low`**: after the reports are
+  written, exit with code 2 if any finding is at or above the threshold
+  (0 otherwise; 1 remains usage/scan errors), for CI gating. Invalid
+  `--format`/`--fail-on` values are rejected before any filesystem access.
 - **`pyproject.toml`** (setuptools): the project is now installable with
   `pip install .` / `pipx install git+https://github.com/KyrilosKamal/SecAppliance.git`,
   providing a `secappliance` console command (`main:app`). The version is
@@ -23,6 +37,12 @@ Packaging and presentation only; no scanner behaviour or defaults changed.
 - Draft v2.6.0 release notes (`docs/release-notes-v2.6.0.md`).
 
 ### Fixed
+- **Recommendations cover every finding.** They were grouped from
+  port-exposure findings only, so a scan whose findings were web/TLS or
+  CVE matches showed "No specific recommendations identified…" despite
+  having findings (visible in the sample report). Findings now carry
+  description/remediation for web and CVE sources too, and
+  recommendations group all of them.
 - README accuracy: the offline CVE signatures are the 7 entries in
   `core/vuln_lookup.py`; `config/signatures.json` holds header/port/SSL
   finding rules, not CVEs. The CVE Data Sources section, the limitations
