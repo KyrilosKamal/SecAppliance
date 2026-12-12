@@ -16,8 +16,19 @@ import typer
 from rich.console import Console
 
 from core.database import DatabaseManager
-from core.network_scanner import NetworkScanner, is_multi_host
-from utils.scope import build_scope, count_hosts, is_excluded, is_internal_target, parse_excludes
+from core.network_scanner import (
+    NetworkScanner,
+    is_multi_host,
+    resolve_hostname_addresses,
+)
+from utils.scope import (
+    build_scope,
+    count_hosts,
+    filter_excluded_addresses,
+    is_excluded,
+    is_internal_target,
+    parse_excludes,
+)
 from utils.rate_limit import make_limiter
 from core.web_scanner import WebScanner
 from core.report_generator import HTMLReportGenerator, findings_at_or_above
@@ -138,6 +149,17 @@ def _version_callback(value: bool) -> None:
     if value:
         typer.echo(f"SecAppliance {__version__}")
         raise typer.Exit()
+
+
+def _is_ip_or_cidr(target: str) -> bool:
+    """True when the target parses as an IP address or CIDR range."""
+    import ipaddress
+
+    try:
+        ipaddress.ip_network(target, strict=False)
+        return True
+    except ValueError:
+        return False
 
 
 def _resolve_operator(value: Optional[str]) -> str:
@@ -285,7 +307,7 @@ def scan(
         False, "--accept-invalid-certs", help="Skip TLS certificate validation for WinRM and web checks (insecure)."
     ),
     force: bool = typer.Option(
-        False, "--force", help="Allow scanning CIDR ranges larger than /16 (hosts are streamed, not materialized)."
+        False, "--force", help="Allow scanning ranges larger than 65,536 addresses (an IPv4 /16; hosts are streamed, not materialized)."
     ),
     allow_insecure_winrm_http: bool = typer.Option(
         False, "--allow-insecure-winrm-http", help="Allow WinRM over plaintext HTTP on port 5985 (NTLM credentials are sent unencrypted). WinRM uses HTTPS on port 5986 by default."
@@ -431,7 +453,40 @@ def scan(
         console.print("[red]Error: target is excluded.[/red]")
         raise typer.Exit(code=1)
 
-    if max_hosts > 0:
+    # SEC-02: when exclusions or a host cap apply to a hostname target,
+    # resolve it now (once) so validation sees the real addresses; the same
+    # pinned answer is handed to the scanner, so DNS cannot change the
+    # scope between validation and scanning.
+    resolved_targets = None
+    resolved_addresses: List[str] = []
+    dropped_addresses: List[str] = []
+    if (exclude_networks or max_hosts > 0) and not _is_ip_or_cidr(target):
+        try:
+            resolved = resolve_hostname_addresses(target)
+        except OSError as exc:
+            console.print(
+                f"[red]Error: could not resolve target '{target}' to apply "
+                f"scope controls: {exc}[/red]"
+            )
+            raise typer.Exit(code=1) from None
+        allowed, dropped_addresses = filter_excluded_addresses(
+            resolved, exclude_networks)
+        if not allowed:
+            console.print(
+                f"[red]Error: target '{target}' resolves only to excluded "
+                f"address(es): {', '.join(resolved) or 'none'}.[/red]"
+            )
+            raise typer.Exit(code=1)
+        if max_hosts > 0 and len(allowed) > max_hosts:
+            console.print(
+                f"[red]Error: target expands to more than {max_hosts} hosts. "
+                "Narrow the target, add --exclude, or raise --max-hosts.[/red]"
+            )
+            raise typer.Exit(code=1)
+        resolved_targets = {target: allowed}
+        resolved_addresses = allowed
+
+    if max_hosts > 0 and resolved_targets is None:
         counted = count_hosts(target, exclude_networks, max_hosts)
         if counted > max_hosts:
             console.print(
@@ -508,6 +563,7 @@ def scan(
         allow_insecure_winrm_http=allow_insecure_winrm_http,
         accept_invalid_certs=accept_invalid_certs,
         accept_unknown_hosts=accept_unknown_hosts,
+        resolved_addresses=resolved_addresses,
     )
 
     # Ensure output directory exists
@@ -550,14 +606,28 @@ def scan(
                 creds_all_hosts=creds_all_hosts,
                 exclude=exclude_networks,
                 rate_limiter=rate_limiter,
+                resolved_targets=resolved_targets,
             )
+            if dropped_addresses and hasattr(network_scanner, "limitations"):
+                network_scanner.limitations.add(
+                    f"Excluded resolved address(es) for '{target}' were not "
+                    f"contacted: {', '.join(dropped_addresses)}."
+                )
             await network_scanner.scan_targets([target], scan_id, ports_list, credentials)
 
-            # Web scan
+            # Web scan. Redirects may only stay inside the authorized scope
+            # (SEC-01): the original target plus any pinned addresses.
             console.print("[cyan]Starting web scan...[/cyan]")
+            authorized = [target] + [
+                address
+                for addresses in getattr(
+                    network_scanner, "resolved_hostnames", {}).values()
+                for address in addresses
+            ]
             async with WebScanner(
                 db, accept_invalid_certs=accept_invalid_certs, offline=offline,
-                rate_limiter=rate_limiter,
+                rate_limiter=rate_limiter, exclude=exclude_networks,
+                authorized_targets=authorized,
             ) as web_scanner:
                 try:
                     await web_scanner.scan_targets(
@@ -569,11 +639,12 @@ def scan(
                     # never implies a skipped check passed.
                     await _store_limitations(
                         db, scan_id, web_scanner,
-                        extra_notes=(
+                        extra_notes=tuple(
+                            getattr(network_scanner, "limitations", ())) + ((
                             "Online CVE/KEV/EPSS sources were not queried "
                             "(offline default); pass --online to enable them. "
                             "Absence of online findings is not a clean result.",
-                        ) if offline else (),
+                        ) if offline else ()),
                     )
 
             # Mark the scan complete before generating the report so the recorded

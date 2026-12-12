@@ -16,6 +16,22 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
   four-step guide (check Python 3.11+, pick pipx / pip-in-venv / clone,
   verify with `secappliance --version`, first scan) matching the README.
 
+### Fixed
+- **Audit Phase A — scope enforcement** (external audit, verified in code):
+  - SEC-03: range-size limit is now address-count based (65,536) for both
+    families; an IPv6 /64 no longer slips past the old prefix-length check.
+  - SEC-04: host counting uses range arithmetic; a fully excluded large
+    range counts instantly instead of enumerating every address.
+  - SEC-01: HTTP redirects are followed manually (max 5 hops) with every
+    destination scope-checked; out-of-scope/excluded redirects are not
+    contacted and are recorded as scan limitations, and header findings
+    are attributed to the final URL.
+  - SEC-02: hostname targets are resolved once, excluded resolved
+    addresses are dropped, and connections are pinned to the approved
+    addresses; the resolution is recorded in the scope and limitations.
+  - NET-02: a single target whose selected ports are all closed still gets
+    its uncovered web ports assessed.
+
 ## [3.0.0] - 2026-12-12
 
 Stable production release: packaging, JSON/SARIF output, detection depth,

@@ -4,8 +4,7 @@ No I/O and no global state, so the CLI can validate a scan's scope before it
 touches the filesystem and the scanner can apply the same rules while running.
 """
 import ipaddress
-import itertools
-from typing import Iterable, List
+from typing import Iterable, List, Tuple
 
 #: Ranges considered "internal": scanning them needs no authorization attestation.
 INTERNAL_NETWORKS = tuple(
@@ -54,13 +53,48 @@ def is_excluded(ip_str: str, networks: Iterable[ipaddress._BaseNetwork]) -> bool
     return any(address in network for network in networks)
 
 
+def filter_excluded_addresses(
+        addresses: Iterable[str],
+        excludes: Iterable[ipaddress._BaseNetwork]) -> Tuple[List[str], List[str]]:
+    """Split resolved addresses into (allowed, excluded), preserving order.
+
+    Used after hostname resolution (SEC-02): an excluded address must never
+    be contacted, even when it arrived via DNS rather than the command line.
+    """
+    networks = list(excludes or [])
+    allowed: List[str] = []
+    excluded: List[str] = []
+    for address in addresses:
+        (excluded if is_excluded(address, networks) else allowed).append(address)
+    return allowed, excluded
+
+
+def _host_interval(network) -> Tuple[int, int]:
+    """Inclusive [first, last] integer interval ``network.hosts()`` yields.
+
+    Mirrors the stdlib semantics exactly: IPv4 excludes network/broadcast
+    except /31 and /32; IPv6 excludes the subnet-router anycast address
+    except /127 and /128.
+    """
+    first = int(network.network_address)
+    last = int(network.broadcast_address)
+    if network.version == 4:
+        if network.prefixlen <= 30:
+            return first + 1, last - 1
+        return first, last
+    if network.prefixlen <= 126:
+        return first + 1, last
+    return first, last
+
+
 def count_hosts(target: str, excludes: Iterable[ipaddress._BaseNetwork] = (),
                 limit: int = 0) -> int:
     """Count the hosts a target expands to, minus the excluded ones.
 
-    Counting stops at ``limit + 1`` so a /8 with ``--max-hosts 10`` returns
-    immediately instead of walking the whole range; callers only need to know
-    that the limit is exceeded.
+    Pure range arithmetic (SEC-04): the host interval minus the overlapping
+    exclusion intervals, so counting a fully excluded /8 — or an IPv6 /64 —
+    is instant instead of enumerating every address. Counting also stops at
+    ``limit + 1``; callers only need to know that the limit is exceeded.
 
     Args:
         target: CIDR range, single address or hostname.
@@ -68,28 +102,42 @@ def count_hosts(target: str, excludes: Iterable[ipaddress._BaseNetwork] = (),
         limit: Stop once this many hosts are counted (0 means count all).
 
     Returns:
-        The number of hosts that would be scanned.
+        The number of hosts that would be scanned (capped at ``limit + 1``).
     """
     excludes = list(excludes or [])
     try:
         network = ipaddress.ip_network(target, strict=False)
     except ValueError:
-        # A hostname is a single target; it cannot be an excluded IP range.
+        # A hostname: resolution happens in the scanner (SEC-02); as a pure
+        # helper this can only report the single named target.
         return 1
 
-    ceiling = limit + 1 if limit and limit > 0 else None
-    hosts = iter(network.hosts())
-    if not excludes and ceiling is not None:
-        # Nothing to filter: cap the generator itself so a huge range is cheap.
-        hosts = itertools.islice(hosts, ceiling)
-
-    counted = 0
-    for host in hosts:
-        if is_excluded(str(host), excludes):
+    first, last = _host_interval(network)
+    # Overlapping exclusion intervals, clipped to the host interval.
+    cuts = []
+    for excluded in excludes:
+        if excluded.version != network.version:
             continue
-        counted += 1
-        if ceiling is not None and counted >= ceiling:
-            break
+        cut_first = max(first, int(excluded.network_address))
+        cut_last = min(last, int(excluded.broadcast_address))
+        if cut_first <= cut_last:
+            cuts.append((cut_first, cut_last))
+    cuts.sort()
+
+    ceiling = limit + 1 if limit and limit > 0 else None
+    counted = 0
+    cursor = first
+    for cut_first, cut_last in cuts:
+        if cut_first > cursor:
+            counted += cut_first - cursor
+            if ceiling is not None and counted >= ceiling:
+                return ceiling
+        cursor = max(cursor, cut_last + 1)
+        if cursor > last:
+            return counted
+    counted += last - cursor + 1
+    if ceiling is not None and counted >= ceiling:
+        return ceiling
     return counted
 
 
@@ -132,7 +180,7 @@ def build_scope(*, target: str, exclude, max_hosts: int, rate: float,
                 credentialed: bool, auth_type, creds_all_hosts: bool,
                 authorized: bool, web_ports, ports_count: int,
                 allow_insecure_winrm_http: bool, accept_invalid_certs: bool,
-                accept_unknown_hosts: bool) -> dict:
+                accept_unknown_hosts: bool, resolved_addresses=None) -> dict:
     """Build the scope record stored with a scan.
 
     Contains only scan parameters: never credentials, never the username, never
@@ -155,4 +203,8 @@ def build_scope(*, target: str, exclude, max_hosts: int, rate: float,
         "allow_insecure_winrm_http": bool(allow_insecure_winrm_http),
         "accept_invalid_certs": bool(accept_invalid_certs),
         "accept_unknown_hosts": bool(accept_unknown_hosts),
+        # Addresses a hostname target resolved to (pinned for the scan);
+        # empty for IP/CIDR targets. Recorded so the report shows exactly
+        # which addresses were in scope (SEC-02).
+        "resolved_addresses": list(resolved_addresses or []),
     }

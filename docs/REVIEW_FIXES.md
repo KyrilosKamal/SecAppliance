@@ -1029,3 +1029,52 @@ enabling, and conflict rejection with no data dir created; two existing
 tests updated for the intentional default change. 646 tests passing,
 ruff/mypy/pyflakes clean, smoke + --tls pass, E2E default loopback scan
 found CVE-2016-6210 offline with `cve_mode: offline` in JSON.
+
+## Audit Phase A — scope enforcement (2026-12-12)
+
+External audit findings SEC-01..04 and NET-02, each verified against the
+code at ef911a2 before fixing. Tests first: tests/test_audit_phase_a.py
+(35 tests, 14 failing before the fix; the two SEC-04 hang cases were not
+run pre-fix) plus tests/test_integration_phase_a.py (2 end-to-end CLI
+tests: hostname resolution + exclusion -> banner scan -> web/TLS ->
+offline CVE -> HTML/JSON/SARIF -> --fail-on exit -> limitations; and
+single-target web-only + redirect rejection combined).
+
+- SEC-03: `_validate_target_sizes` compared `prefixlen >= 16`, IPv4 logic
+  that let an IPv6 /64 through to indefinite enumeration. Now rejects by
+  address count (>65,536, either family) unless `--force`, with the
+  estimated count in the message.
+- SEC-04: `count_hosts` enumerated every address when exclusions were
+  present, and ran before size validation, so a fully excluded /8 (or
+  IPv6 /64 with any exclusion) hung. Now interval arithmetic over the
+  exact `hosts()` interval (v4 /31-/32 and v6 /127-/128 semantics kept),
+  capped at limit+1; verified against brute force on small networks.
+- SEC-01: `check_headers` used `allow_redirects=True` with no scope data,
+  so a target could bounce the scanner to loopback/metadata/internal
+  services and headers were attributed to the original URL. Now manual
+  hops (max 5, loop detection): same host+port (or http->https:443)
+  followed; anything else only when the destination resolves inside the
+  authorized target scope, is not excluded, and the port was requested.
+  Rejected hops are never contacted, are recorded as limitations, and
+  findings carry the final URL. Cert-retry-without-verification preserved.
+  Residual: an approved different-hostname redirect is re-resolved by
+  aiohttp when connecting (TOCTOU window); IP-literal destinations have
+  no such window.
+- SEC-02: `is_excluded` returned False for hostnames and every connection
+  re-resolved, so exclusions were bypassed and DNS could change mid-scan.
+  Hostname targets now resolve once (A+AAAA), excluded addresses are
+  dropped (all-excluded is an error), connections pin to approved IPs,
+  the original hostname is stored on the host record, and the resolution
+  is recorded in scope (`resolved_addresses`) and limitations. The CLI
+  resolves early when exclusions/--max-hosts apply and hands the same
+  pinned answer to the scanner. Design decision: HTTP Host/TLS SNI use
+  the pinned address, not the original hostname — aiohttp cannot pin an
+  address while presenting a different SNI without a custom connector,
+  and scope safety was prioritized; virtual-hosted sites may therefore
+  return their default vhost. A hostname resolving to several addresses
+  also enables the credential auth-port guard.
+- NET-02: single-target `is_alive` came from the selected ports only and
+  the web scanner skipped not-alive hosts before its uncovered-port
+  logic, so `-p 22 -w 8080` never assessed 8080. Not-alive hosts now
+  still get uncovered web ports assessed; covered-and-closed ports stay
+  skipped (existing selection test unchanged).
