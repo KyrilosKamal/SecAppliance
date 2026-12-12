@@ -7,6 +7,8 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-12
+
 ### Added
 - **Project website** (`docs/index.html`): single-file landing page for
   GitHub Pages (privacy-first positioning, install/quick-start, honest

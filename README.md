@@ -605,9 +605,9 @@ For development guidelines and verification details, see:
 
 See [CHANGELOG.md](CHANGELOG.md) for the complete release history.
 
-**Latest documented release: 3.0.0**
+**Latest documented release: 3.1.0**
 
-Version 3.0.0 is the stable production release. **Breaking:** online CVE lookup is opt-in (`--online`); a default scan makes zero external calls. It also adds installable packaging with a `secappliance` command, JSON/SARIF reports with `--fail-on` CI gating, version-range/CPE detection with KEV/EPSS enrichment, SSH key auth, and a hardened CI matrix (Linux/Windows/macOS + lint/mypy/pip-audit/coverage).
+Version 3.1.0 is the audit-hardening release: partial-scan tracking with a completeness line beside the risk gauge, structured credentialed collection, exposure-labelled findings, scope-enforced redirects and hostname pinning, detection-correctness fixes, signature validation, `--discovery-ports` with web-port union, overlapping-target deduplication, a workload preflight gate, and IPv6 display bracketing. Online CVE lookup remains opt-in (`--online`, since 3.0.0); a default scan makes zero external calls. See [docs/release-notes-v3.1.0.md](docs/release-notes-v3.1.0.md).
 
 ---
 

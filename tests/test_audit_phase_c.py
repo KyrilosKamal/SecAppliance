@@ -597,7 +597,7 @@ def test_cve04_product_only_separate_count_and_label(workdir):
 # ------------------------------------------------------------------ DOCs
 def test_doc01_security_policy_matches_implementation():
     text = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
-    for needle in ("3.0.x", "--online", "vulnerability.circl.lu",
+    for needle in ("3.1.x", "--online", "vulnerability.circl.lu",
                    "known_exploited_vulnerabilities.json",
                    "api.first.org", "7 days", "SECAPPLIANCE_DATA_DIR",
                    "SECAPPLIANCE_PASSWORD", "--accept-unknown-hosts",
