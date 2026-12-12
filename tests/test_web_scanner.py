@@ -111,6 +111,7 @@ def test_secure_headers_yield_no_findings(workdir):
                 "X-Frame-Options": "DENY",
                 "X-Content-Type-Options": "nosniff",
                 "Content-Security-Policy": "default-src 'self'",
+                "Referrer-Policy": "strict-origin-when-cross-origin",
             })
             findings, _ = await scanner.check_headers("10.0.0.1", 80, False)
             return findings

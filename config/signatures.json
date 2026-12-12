@@ -28,9 +28,17 @@
       "name": "Content-Security-Policy",
       "type": "absent",
       "https_only": false,
-      "severity": "High",
-      "description": "Content-Security-Policy header is missing, which could allow cross-site scripting (XSS) and other code injection attacks.",
+      "severity": "Medium",
+      "description": "Content-Security-Policy header is missing. CSP is a defense-in-depth control against cross-site scripting (XSS) and other code injection attacks; its absence alone does not prove an exploitable vulnerability.",
       "remediation": "Implement a Content Security Policy to restrict the sources of content that can be loaded on your web pages."
+    },
+    {
+      "name": "Referrer-Policy",
+      "type": "absent",
+      "https_only": false,
+      "severity": "Low",
+      "description": "Referrer-Policy header is missing, which can leak full URLs to other origins in the Referer header.",
+      "remediation": "Configure your web server to include the Referrer-Policy header, e.g. strict-origin-when-cross-origin or no-referrer."
     },
     {
       "name": "Server",
@@ -82,6 +90,13 @@
       "severity": "High",
       "description": "SSL certificate has expired and is no longer valid.",
       "remediation": "Renew the SSL certificate immediately."
+    },
+    {
+      "type": "not_yet_valid_certificate",
+      "title": "SSL Certificate Not Yet Valid",
+      "severity": "High",
+      "description": "SSL certificate validity period has not started yet, so clients reject it.",
+      "remediation": "Deploy a certificate whose validity period has started, and check the server clock and deployment schedule."
     },
     {
       "type": "self_signed_certificate",

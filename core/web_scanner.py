@@ -32,6 +32,87 @@ def _resolve_path(path: str) -> Path:
     return Path(__file__).parent.parent / path
 
 
+#: Referrer-Policy values defined by the W3C spec.
+_REFERRER_POLICIES = frozenset({
+    "no-referrer", "no-referrer-when-downgrade", "origin",
+    "origin-when-cross-origin", "same-origin", "strict-origin",
+    "strict-origin-when-cross-origin", "unsafe-url",
+})
+
+
+def _csp_directives(value: str) -> dict:
+    """Parse a CSP header into {directive: [sources]} (lowercased)."""
+    directives = {}
+    for part in str(value).split(";"):
+        tokens = part.strip().split()
+        if tokens:
+            directives[tokens[0].lower()] = [t.lower() for t in tokens[1:]]
+    return directives
+
+
+def csp_frame_ancestors_restricts(value) -> bool:
+    """True when CSP frame-ancestors actually restricts framing (WEB-03).
+
+    ``frame-ancestors *`` restricts nothing and must not suppress the
+    missing-X-Frame-Options finding.
+    """
+    if not value:
+        return False
+    sources = _csp_directives(value).get("frame-ancestors")
+    return bool(sources) and "*" not in sources
+
+
+def validate_header_value(name: str, value: str):
+    """Check a security header's VALUE, not just its presence (WEB-02).
+
+    Returns None when the value is effective, else a short reason the
+    policy is invalid/ineffective. Conservative by design: only clear
+    failures are flagged, never inferred application security.
+    """
+    text = str(value).strip()
+    lowered = text.lower()
+    if name == "Strict-Transport-Security":
+        for directive in lowered.split(";"):
+            directive = directive.strip()
+            if directive.startswith("max-age"):
+                _, _, raw = directive.partition("=")
+                try:
+                    max_age = int(raw.strip().strip('"'))
+                except ValueError:
+                    return "max-age is not a number"
+                if max_age <= 0:
+                    return "max-age=0 disables HSTS"
+                if max_age < 31536000:
+                    return "max-age is below one year (31536000)"
+                return None
+        return "no max-age directive"
+    if name == "X-Frame-Options":
+        if lowered in ("deny", "sameorigin"):
+            return None
+        return "value is not DENY or SAMEORIGIN"
+    if name == "X-Content-Type-Options":
+        return None if lowered == "nosniff" else "value is not nosniff"
+    if name == "Content-Security-Policy":
+        directives = _csp_directives(text)
+        for directive in ("script-src", "default-src"):
+            sources = directives.get(directive) or []
+            weak = [src for src in sources
+                    if src in ("*", "'unsafe-inline'", "'unsafe-eval'")]
+            if weak:
+                return f"{directive} allows {', '.join(weak)}"
+        return None
+    if name == "Referrer-Policy":
+        # The header may carry a fallback list; the last recognized
+        # token wins in browsers, so accept if any token is valid and
+        # flag only when none is.
+        tokens = [t.strip() for t in lowered.split(",") if t.strip()]
+        if any(t in _REFERRER_POLICIES for t in tokens):
+            return None
+        return "value is not a recognized Referrer-Policy"
+    return None
+
+
+
 class WebScanner:
     #: Conventional HTTPS ports: assumed TLS without spending a probe handshake.
     KNOWN_TLS_PORTS = frozenset({443, 8443})
@@ -149,7 +230,21 @@ class WebScanner:
         if cached is not None:
             return cached
 
-        context = self._get_ssl_context(verify=False)
+        # TLS-04: probe with a legacy-tolerant context (min TLSv1,
+        # ALL:@SECLEVEL=0, like tls_scanner's pinned probes) so a
+        # TLS-1.0-only service on a nonstandard port is identified as
+        # TLS instead of being misclassified as plain HTTP.
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        try:
+            context.minimum_version = ssl.TLSVersion.TLSv1
+        except (ValueError, ssl.SSLError):
+            pass
+        try:
+            context.set_ciphers("ALL:@SECLEVEL=0")
+        except ssl.SSLError:
+            pass
         tls = False
         writer = None
         if self.rate_limiter is not None:
@@ -161,7 +256,8 @@ class WebScanner:
             )
             tls = True
         except (OSError, asyncio.TimeoutError) as exc:
-            # Refused/reset connections and non-TLS replies both mean plain HTTP.
+            # A failed probe means "not identified as TLS"; the header
+            # check that follows is what confirms plain HTTP.
             logger.debug(f"No TLS detected on {host}:{port}: {exc}")
         except Exception as exc:
             logger.debug(f"TLS probe failed for {host}:{port}: {exc}")
@@ -178,8 +274,17 @@ class WebScanner:
 
     @staticmethod
     def _url_host(host: str) -> str:
-        """Bracket IPv6 literals for URL construction."""
-        return f"[{host}]" if ":" in host and not host.startswith("[") else host
+        """Bracket IPv6 literals for URL construction (WEB-01).
+
+        Same pattern as remote_collector.winrm_endpoint: already-bracketed
+        input is kept, zone ids are percent-encoded per RFC 6874.
+        """
+        text = str(host).strip()
+        if text.startswith("[") and text.endswith("]"):
+            text = text[1:-1]
+        if ":" in text:
+            return "[" + text.replace("%", "%25") + "]"
+        return text
 
     async def _resolve_for_scope(self, hostname: str) -> List[str]:
         if self.resolver is not None:
@@ -355,14 +460,35 @@ class WebScanner:
                     continue
 
                 # "absent" headers are findings when missing; "present" headers
-                # (e.g. Server) are findings when disclosed.
+                # (e.g. Server) are findings when disclosed. A present
+                # security header with an ineffective value is its own
+                # finding (WEB-02): presence alone never passes.
                 expectation = header_info.get("type", "absent")
                 is_present = header_name in headers
-                is_finding = is_present if expectation == "present" else not is_present
+                invalid_reason = None
+                if expectation == "present":
+                    is_finding = is_present
+                elif not is_present:
+                    # WEB-03: CSP frame-ancestors is the modern framing
+                    # control; do not also flag missing X-Frame-Options.
+                    if header_name == "X-Frame-Options" and \
+                            csp_frame_ancestors_restricts(
+                                headers.get("Content-Security-Policy")):
+                        continue
+                    is_finding = True
+                else:
+                    invalid_reason = validate_header_value(
+                        header_name, headers.get(header_name, ""))
+                    is_finding = invalid_reason is not None
                 if not is_finding:
                     continue
 
-                finding_type = "present_header" if expectation == "present" else "missing_header"
+                if invalid_reason is not None:
+                    finding_type = "invalid_header"
+                elif expectation == "present":
+                    finding_type = "present_header"
+                else:
+                    finding_type = "missing_header"
                 # Create a unique key for deduplication
                 dedup_key = (host, port, f"{finding_type}_{header_name}")
                 if dedup_key not in self.processed_vulns:
@@ -373,7 +499,14 @@ class WebScanner:
                         "port": port,
                         "protocol": "https" if is_https else "http",
                         "severity": header_info["severity"],
-                        "description": header_info["description"],
+                        "description": (
+                            f"{header_name} header is present but ineffective: "
+                            f"{invalid_reason} (observed value: "
+                            f"{headers.get(header_name)!r}). "
+                            f"{header_info['description']}"
+                            if invalid_reason is not None
+                            else header_info["description"]
+                        ),
                         "remediation": header_info["remediation"],
                         # Attributed to the URL that actually served the
                         # headers, after any approved redirect (SEC-01).
@@ -386,10 +519,30 @@ class WebScanner:
 
         return findings, server_header
 
+    #: OpenSSL verify codes -> signature error types (INV-02).
+    _VERIFY_CODE_TYPES = {
+        9: "not_yet_valid_certificate",   # X509_V_ERR_CERT_NOT_YET_VALID
+        10: "expired_certificate",        # X509_V_ERR_CERT_HAS_EXPIRED
+        18: "self_signed_certificate",    # depth-zero self-signed
+        19: "self_signed_certificate",    # self-signed in chain
+        20: "untrusted_issuer",           # unable to get issuer locally
+        62: "hostname_mismatch",          # X509_V_ERR_HOSTNAME_MISMATCH
+    }
+
     @staticmethod
     def _classify_cert_error(error: ssl.SSLCertVerificationError) -> Optional[str]:
-        """Map an SSL certificate verification error to a signature error type."""
+        """Map an SSL certificate verification error to a signature type.
+
+        The structured OpenSSL ``verify_code`` wins (INV-02); message text
+        is only a fallback for codes we do not map, since wording varies
+        across Python/OpenSSL versions and locales.
+        """
+        code = getattr(error, "verify_code", None)
+        if code in WebScanner._VERIFY_CODE_TYPES:
+            return WebScanner._VERIFY_CODE_TYPES[code]
         message = str(error).lower()
+        if "not yet valid" in message:
+            return "not_yet_valid_certificate"
         if "has expired" in message or "expired" in message:
             return "expired_certificate"
         if "self-signed" in message:
@@ -582,6 +735,12 @@ class WebScanner:
                 f"{description} (certificate expires on {not_after}, "
                 f"{days_left} days left)."
             )
+        elif error_type == "not_yet_valid_certificate":
+            description = (
+                f"{description} (certificate is not valid before "
+                f"{extra.get('not_before')}; checked at "
+                f"{extra.get('checked_at')})."
+            )
         elif error_type == "hostname_mismatch":
             covered = list(extra.get("san_dns") or []) + list(extra.get("san_ip") or [])
             description = (
@@ -657,7 +816,7 @@ class WebScanner:
             # Detect the scheme rather than assuming it from the port number, so
             # HTTPS on a non-standard port is scanned as TLS instead of plaintext.
             is_https = await self._is_tls_port(host, port)
-            url = f"{'https' if is_https else 'http'}://{host}:{port}"
+            url = f"{'https' if is_https else 'http'}://{self._url_host(host)}:{port}"
 
             try:
                 # Check headers

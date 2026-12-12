@@ -475,7 +475,10 @@ line number. Scan limitations travel in the run properties.
 
 **`--fail-on <severity>`** works with every format: after the reports are
 written, the process exits with code **2** if any finding is at or above
-the threshold, and 0 otherwise.
+the threshold, and 0 otherwise. High-confidence online CVE version-range
+matches count toward the gate and appear in SARIF; low-confidence
+product-only matches are informational and never gate. Online CVEs remain
+excluded from report totals and the risk score.
 
 ---
 
@@ -605,7 +608,7 @@ A `-p 1-1024` scan against a `/24` involves approximately 260,000 connection att
 - TLS 1.0/1.1 and RC4/EXPORT/DES/3DES checks require a local OpenSSL build capable of supporting them.
 - Modern OpenSSL builds often cannot perform these checks. Such results are reported as `not testable`, never as clean.
 - Cipher checks cover TLS 1.2 only and run only after TLS 1.2 is confirmed on the port.
-- Hostname matching runs only for hostname targets. Scanning by IP does not report hostname mismatches.
+- Hostname matching runs for hostname targets. Scanning by IP reports a mismatch only when the certificate carries IP SANs for other addresses; a DNS-only certificate scanned by IP is not flagged.
 - Weak key, SHA-1, and EC-192 rules are unit-tested with stub facts because the `cryptography` backend refuses to build such certificates.
 
 ### 3. CVE Data Limitations

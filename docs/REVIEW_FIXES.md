@@ -1078,3 +1078,61 @@ single-target web-only + redirect rejection combined).
   logic, so `-p 22 -w 8080` never assessed 8080. Not-alive hosts now
   still get uncovered web ports assessed; covered-and-closed ports stay
   skipped (existing selection test unchanged).
+
+## Audit Phase B — detection correctness (2026-12-12)
+
+External audit findings TLS-01/02/03/04, WEB-01/02/03, INV-01/02 and
+CVE-01/03, each verified against the code before fixing. Tests first:
+tests/test_audit_phase_b.py (51 tests, 37 failing before the fix) plus
+tests/test_integration_phase_b.py (end-to-end CLI: scope -> distro-suffix
+banner -> invalid HSTS + CSP frame-ancestors headers -> certificate
+expired 12h ago -> offline CVE medium confidence + mocked online layer
+-> HTML/JSON/SARIF -> --fail-on critical exit -> limitations).
+
+- TLS-01: `days_left` floored sub-day expiry to 0, so a certificate
+  expired 12h ago read as "expiring soon" (Low). Facts now carry an
+  explicit `expired` bool from the exact timestamp; day counts are
+  display-only (minimum 1 day ago). Boundaries -1s..+24h tested.
+- TLS-03: `not_before` was extracted but never used. Facts carry
+  `not_yet_valid`, activation/check timestamps and days until start;
+  new `not_yet_valid_certificate` signature (High); the verified-
+  handshake classifier maps it too, DER finding wins dedup as with expiry.
+- TLS-02 (middle ground): IP targets were never hostname-checked.
+  Now a certificate carrying IP SANs for other addresses is a mismatch
+  finding; DNS-only certificates scanned by IP stay suppressed (that
+  noise was the original design decision, README updated).
+- WEB-01: `_url_host` bracketed IPv6 but did not percent-encode zone
+  ids, and `scan_host` built its URL unbracketed. Both sites now share
+  the winrm_endpoint pattern (RFC 6874 zone encoding).
+- WEB-02: header checks tested presence only, so `HSTS max-age=0`
+  passed. Values are now validated (HSTS max-age, XFO DENY/SAMEORIGIN,
+  XCTO nosniff, conservative CSP weakness: bare `*`/`unsafe-inline`/
+  `unsafe-eval` in script-src/default-src, Referrer-Policy tokens);
+  ineffective values are `invalid_header` findings carrying the observed
+  value. Referrer-Policy was not checked at all; added at Low.
+- WEB-03: CSP and XFO were evaluated independently. Non-wildcard
+  `frame-ancestors` now suppresses missing-XFO (`frame-ancestors *`
+  does not); missing CSP severity High -> Medium (hardening, not proof
+  of an exploitable flaw).
+- TLS-04: `_is_tls_port` probed with the default context (TLS >= 1.2
+  floor), so TLS-1.0-only services on nonstandard ports were treated as
+  plain HTTP and certificate checks were skipped. The probe now uses
+  min TLSv1 + `ALL:@SECLEVEL=0`, like tls_scanner's pinned probes.
+- INV-01: `classify_handshake_error` mapped reset/EOF to "rejected",
+  contradicting its own docstring; a rate-limiting appliance could
+  manufacture a false `no_modern_tls`. Reset/EOF are now "unknown"
+  (not_testable) — the safe direction. Existing protocol test updated.
+- INV-02: certificate error classification matched message text only.
+  OpenSSL `verify_code` is consulted first (9/10/18/19/20/62), text is
+  the fallback for unmapped codes.
+- CVE-01: online CVEs were excluded from canonical findings, so SARIF
+  omitted them and `--online --fail-on critical` could exit 0 on a
+  high-confidence Critical. Totals/breakdown/risk score still exclude
+  online CVEs (documented design), but a separate `gate_findings` list
+  (canonical + high-confidence version-range online matches) now drives
+  SARIF and `--fail-on`, and is exposed additively in JSON. Low-
+  confidence product-only matches never gate and stay out of SARIF.
+- CVE-03: every offline range match claimed high confidence, including
+  distro builds whose backported fixes are invisible in the banner.
+  A distribution suffix (`-1ubuntu4.7` etc.) now yields medium
+  confidence plus a possible-backport note; bare versions stay high.
