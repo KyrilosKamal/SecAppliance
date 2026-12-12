@@ -68,7 +68,36 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
     - CVE-03: offline matches on distro-suffixed banner versions are
       medium confidence with a possible-backport note.
 
-  - **Audit Phase C — reliability & honesty** (external audit, verified
+  - **Audit Phase D — polish** (external audit, verified in code):
+    - **Discovery (NET-01):** new `--discovery-ports` adds probe ports to
+      the defaults (22, 80, 443, 445, 3389), and requested web ports are
+      always unioned into the discovery set, so a host answering only on
+      e.g. 8080 is no longer skipped as dead. Reports state that
+      non-answering does not prove a host is dead/offline. The effective
+      probe set is recorded in the scan scope.
+    - **Deduplication (NET-03):** overlapping targets (`/24` + `/25` +
+      single address, hostname resolving into a range) scan each expanded
+      address once. The seen set is bounded by the 65,536-address cap
+      unless `--force` is used.
+    - **Bounded web scheduling (NET-05):** web assessments run at most
+      the configured web-concurrency-many live host tasks regardless of inventory
+      size; no task-per-host creation.
+    - **Workload preflight (PERF-02):** every run prints a workload
+      estimate (hosts × ports, plus discovery/web attempts and the
+      `--rate` time floor) before touching the filesystem; estimates
+      above 10,000,000 connection attempts are refused without `--force`.
+    - **IPv6 display (INV-04):** `format_target` brackets IPv6 literals
+      (`[2001:db8::1]:443`, zone ids percent-encoded) in recommendations,
+      SARIF URIs/names/messages, finding hosts, limitations and the HTML
+      template. Raw ip/port fields are unchanged.
+    - **Report performance (PERF-01, safe wins only):** identical banners
+      are matched against the offline CVE DB once per report,
+      recommendation target dedup is O(1), and signature DB info is read
+      once. Totals unchanged. Residual: the report still materializes
+      hosts/findings in memory; pagination/streaming remains deferred.
+    - 12 regression tests + 1 end-to-end integration test (787 total).
+
+- **Audit Phase C — reliability & honesty** (external audit, verified
     in code):
     - REL-01: host scans and web assessments are counted
       (attempted/succeeded/failed/skipped, with affected targets and

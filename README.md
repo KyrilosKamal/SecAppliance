@@ -6,7 +6,7 @@
 
 [![Python Version](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-774%20passing-brightgreen)](#development-and-testing)
+[![Tests](https://img.shields.io/badge/tests-787%20passing-brightgreen)](#development-and-testing)
 
 SecAppliance is an asynchronous network security scanner designed for authorized vulnerability assessments.
 
@@ -236,11 +236,12 @@ From a source checkout without installing, `python main.py [OPTIONS]` is equival
 | `--accept-unknown-hosts` | bool | Automatically accept unknown SSH host keys (insecure) | False |
 | `--accept-invalid-certs` | bool | Skip TLS validation for WinRM/web checks (insecure) | False |
 | `--allow-insecure-winrm-http` | bool | Allow WinRM over plaintext HTTP 5985 (insecure) | False |
-| `--force` | bool | Allow scanning CIDR ranges larger than `/16` | False |
+| `--force` | bool | Allow scanning CIDR ranges larger than `/16` and workloads above 10,000,000 connection attempts | False |
 | `--online` | bool | Enable online CVE (CIRCL) + KEV/EPSS lookups; vendor/product identifiers leave the machine (version matched locally) | False |
 | `--offline` | bool | Explicit offline mode (the default); local signatures only. Cannot combine with `--online` | False |
 | `--no-discovery` | bool | Store every address in the range, even those that do not respond | False |
 | `--discovery-timeout` | float | Seconds to wait for a host to respond during discovery (must be > 0) | `2.0` |
+| `--discovery-ports` | str | Extra discovery probe ports, added to the defaults (22, 80, 443, 445, 3389); requested web ports are always probed too | None |
 | `--exclude` | str | Address or CIDR to exclude (repeatable) | None |
 | `--max-hosts` | int | Refuse scans exceeding this number of hosts | `0` (unlimited) |
 | `--i-have-authorization` | bool | Attest authorization for scanning targets outside internal ranges | False |
@@ -538,7 +539,7 @@ SecAppliance/
 ├── utils/                       # Logger, network utilities, scope,
 │                                # rate limiting
 │
-├── tests/                       # Offline pytest suite (774 tests)
+├── tests/                       # Offline pytest suite (787 tests)
 │
 ├── docs/
 │   ├── REVIEW_FIXES.md          # Engineering log
@@ -574,7 +575,7 @@ pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest -q
 ```
 
-The test suite contains 774 tests and runs offline without requiring a live network.
+The test suite contains 787 tests and runs offline without requiring a live network.
 
 ### Smoke Tests
 
@@ -616,7 +617,7 @@ Understanding the scanner's limitations is important when interpreting results.
 
 ### 1. Scanning Limitations
 
-- **Discovery relies on probe ports.** A host whose firewall drops every probe port appears dead and is skipped. Use `--no-discovery` or increase `--discovery-timeout`.
+- **Discovery relies on probe ports.** A host whose firewall drops every probe port is skipped; non-answering does not prove a host is dead, and the report says so. Requested web ports are always probed; add more with `--discovery-ports`, or use `--no-discovery`. Overlapping targets are deduplicated by address, and a workload estimate (hosts × ports, with the `--rate` floor) is printed before every scan; estimates above 10,000,000 attempts need `--force`.
 - **Windows firewall behavior:** Windows often drops SYN packets to closed ports instead of resetting them. This is why the default discovery timeout is 2.0 seconds.
 - **TCP only:** UDP scanning and OS fingerprinting are not supported.
 - **Passive banner grabbing:** Banner grabbing on non-HTTP ports is passive. Service identification relies on the banner and port number.
