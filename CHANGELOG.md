@@ -5,6 +5,29 @@ All notable changes to SecAppliance are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Engineering detail (problem, fix and
 how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md).
 
+## [Unreleased]
+
+Packaging and presentation only; no scanner behaviour or defaults changed.
+
+### Added
+- **`pyproject.toml`** (setuptools): the project is now installable with
+  `pip install .` / `pipx install git+https://github.com/KyrilosKamal/SecAppliance.git`,
+  providing a `secappliance` console command (`main:app`). The version is
+  single-sourced from `main.__version__`; the pinned runtime dependencies are
+  declared identically to `requirements.txt` (a test enforces the match), and
+  `config/signatures.json` plus `reporting/templates/` ship as package data,
+  so an installed copy works outside the repository. `requirements.txt` and
+  `python main.py` keep working unchanged.
+- **Sample report** (`docs/sample-report.html`, sanitized loopback scan) and a
+  screenshot of it in the README.
+- Draft v2.6.0 release notes (`docs/release-notes-v2.6.0.md`).
+
+### Fixed
+- README accuracy: the offline CVE signatures are the 7 entries in
+  `core/vuln_lookup.py`; `config/signatures.json` holds header/port/SSL
+  finding rules, not CVEs. The CVE Data Sources section, the limitations
+  list and the architecture tree now say so.
+
 ## [2.6.0] - 2026-12-12
 
 TLS hardening release. All changes are additive: existing commands keep working

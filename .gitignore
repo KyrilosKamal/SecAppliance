@@ -35,3 +35,6 @@ pytest_tmp/
 secappliance-smoke-*/
 build/
 dist/
+
+# Packaging build artifacts
+*.egg-info/
