@@ -1,5 +1,6 @@
 import aiohttp
 import asyncio
+import errno
 import ipaddress
 import socket
 import ssl
@@ -43,6 +44,19 @@ def _resolve_path(path: str) -> Path:
     if Path(path).is_absolute():
         return Path(path)
     return Path(__file__).parent.parent / path
+
+
+def _is_connection_refused(error: BaseException) -> bool:
+    """True when the target actively refused: no service listening.
+
+    aiohttp surfaces this as ClientConnectorError wrapping the OS
+    error, not as a bare ConnectionRefusedError.
+    """
+    if isinstance(error, ConnectionRefusedError):
+        return True
+    os_error = getattr(error, "os_error", None)
+    return isinstance(os_error, ConnectionRefusedError) or (
+        getattr(os_error, "errno", None) == errno.ECONNREFUSED)
 
 
 #: Referrer-Policy values defined by the W3C spec.
@@ -536,17 +550,20 @@ class WebScanner:
                 f"Web assessment failed for {format_target(host, port)}: header check "
                 "timed out. Results for this target are incomplete."
             ])
-        except ConnectionRefusedError:
-            # No web service there: not-testable/skipped, not a failure
-            # (a closed uncovered web port must not make every scan
-            # partial). Still stated, never silent clean.
-            self._failed_header_checks[(host, port)] = (
-                "skipped: connection refused (no web service)")
-            self._record_limitations([
-                f"Web assessment skipped for {format_target(host, port)}: connection "
-                "refused, so headers/TLS were not assessed there."
-            ])
         except Exception as e:
+            if _is_connection_refused(e):
+                # No web service there: not-testable/skipped, not a
+                # failure (a closed uncovered web port must not make
+                # every scan partial). aiohttp wraps the refusal in
+                # ClientConnectorError, so a bare ConnectionRefusedError
+                # handler never fires. Still stated, never silent clean.
+                self._failed_header_checks[(host, port)] = (
+                    "skipped: connection refused (no web service)")
+                self._record_limitations([
+                    f"Web assessment skipped for {format_target(host, port)}: connection "
+                    "refused, so headers/TLS were not assessed there."
+                ])
+                return findings, server_header
             logger.debug(f"Error checking headers for {url}: {e}")
             self._failed_header_checks[(host, port)] = (
                 f"{type(e).__name__}: {e}")
