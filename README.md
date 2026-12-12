@@ -4,13 +4,17 @@
 
 [![Python Version](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-526%20passing-brightgreen)](#development-and-testing)
+[![Tests](https://img.shields.io/badge/tests-533%20passing-brightgreen)](#development-and-testing)
 
 SecAppliance is an asynchronous network security scanner designed for authorized vulnerability assessments.
 
 It discovers live hosts, scans ports, grabs service banners, checks web services and TLS configurations, maps findings to known CVEs, optionally performs authenticated audits over SSH/WinRM, and generates executive HTML reports.
 
 > **Authorized use only.** Scan only systems you own or have explicit written permission to test.
+
+![Sample executive report](docs/report-screenshot.png)
+
+*Sample executive report from a loopback scan (expired self-signed TLS service + SSH banner, offline mode). Full sanitized sample: [docs/sample-report.html](docs/sample-report.html).*
 
 ---
 
@@ -109,6 +113,26 @@ Python 3.11+ is required by the pinned dependency set:
 
 ## Installation
 
+### Option A: pipx / pip (recommended for using the scanner)
+
+SecAppliance is not on PyPI yet, so install it straight from GitHub.
+[pipx](https://pipx.pypa.io/) gives it its own isolated environment and puts
+the `secappliance` command on your PATH:
+
+```bash
+pipx install git+https://github.com/KyrilosKamal/SecAppliance.git
+secappliance --version
+```
+
+Or, inside a virtual environment you manage yourself:
+
+```bash
+pip install git+https://github.com/KyrilosKamal/SecAppliance.git
+secappliance --version
+```
+
+### Option B: clone and run from source (for development)
+
 SecAppliance **must run inside a virtual environment**.
 
 Using a virtual environment is important because:
@@ -161,7 +185,7 @@ pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-All dependencies are strictly pinned for reproducible builds. Upgrade and re-pin them deliberately after testing.
+All dependencies are strictly pinned for reproducible builds. Upgrade and re-pin them deliberately after testing. The same pinned set is declared in `pyproject.toml`, so `pip install .` from the clone also works and provides the `secappliance` command.
 
 ### 5. Install development dependencies (optional)
 
@@ -172,15 +196,17 @@ pip install -r requirements-dev.txt
 python -m pytest -q
 ```
 
-The scanner itself requires only `requirements.txt`.
+The scanner itself requires only `requirements.txt` (or the equivalent `pip install .`).
 
 ---
 
 ## CLI Usage
 
 ```bash
-python main.py [OPTIONS]
+secappliance [OPTIONS]
 ```
+
+From a source checkout without installing, `python main.py [OPTIONS]` is equivalent.
 
 ### Command-Line Options
 
@@ -328,10 +354,11 @@ SecAppliance uses two vulnerability data sources.
 
 ### Offline Signatures
 
-- Bundled in `config/signatures.json`.
+- A small set of version-specific banner signatures (7 entries) hardcoded in `core/vuln_lookup.py`.
 - Always evaluated.
 - Available without an internet connection.
-- Newly published CVEs require manual database updates.
+- Newly published CVEs require manual updates to that list.
+- Separately, `config/signatures.json` holds the web/TLS finding rules (security headers, risky ports, SSL/TLS error texts) — it does not contain CVE signatures.
 
 ### Online CIRCL Lookup
 
@@ -404,7 +431,7 @@ Authenticated collection results can include:
 ```text
 SecAppliance/
 ├── config/
-│   └── signatures.json          # Offline CVEs, port and SSL/TLS finding texts
+│   └── signatures.json          # Header, port and SSL/TLS finding rules
 │
 ├── core/
 │   ├── database.py              # Async SQLite manager, batched writes,
@@ -416,7 +443,7 @@ SecAppliance/
 │   ├── tls_scanner.py           # TLS helpers, certificate analysis,
 │   │                            # protocol and cipher probes
 │   ├── online_cve.py            # CIRCL lookup, caching and outage detection
-│   ├── vuln_lookup.py           # Offline signature matching
+│   ├── vuln_lookup.py           # Offline CVE signatures (7 entries) + matching
 │   ├── remote_collector.py      # SSH/WinRM connection collector
 │   └── report_generator.py      # Findings, recommendations and HTML reports
 │
@@ -426,14 +453,17 @@ SecAppliance/
 ├── utils/                       # Logger, network utilities, scope,
 │                                # rate limiting
 │
-├── tests/                       # Offline pytest suite (526 tests)
+├── tests/                       # Offline pytest suite (533 tests)
 │
 ├── docs/
 │   ├── REVIEW_FIXES.md          # Engineering log
 │   ├── TODO.md
+│   ├── sample-report.html       # Sanitized sample executive report
+│   ├── report-screenshot.png    # Screenshot of the sample report
 │   └── smoke_test.py
 │
-├── main.py                      # CLI entry point
+├── main.py                      # CLI entry point (also the `secappliance` command)
+├── pyproject.toml               # Packaging: metadata, deps, console script
 ├── CHANGELOG.md
 ├── SECURITY.md
 ├── CONTRIBUTING.md
@@ -459,7 +489,7 @@ pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest -q
 ```
 
-The test suite contains 526 tests and runs offline without requiring a live network.
+The test suite contains 533 tests and runs offline without requiring a live network.
 
 ### Smoke Tests
 
@@ -530,7 +560,7 @@ A `-p 1-1024` scan against a `/24` involves approximately 260,000 connection att
 
 ### 3. CVE Data Limitations
 
-- The offline database is `config/signatures.json`.
+- The offline CVE database is the 7-entry signature list in `core/vuln_lookup.py`.
 - Newly published CVEs require manual updates.
 - Online matching is approximate. It compares the first two version components as text and does not evaluate version ranges.
 - Online matching can produce missed or spurious matches.

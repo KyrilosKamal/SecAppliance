@@ -1,0 +1,80 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "secappliance"
+dynamic = ["version"]
+description = "Asynchronous network security scanner for authorized vulnerability assessment"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+authors = [
+    { name = "KyrilosKamal" },
+]
+keywords = [
+    "network-scanner",
+    "vulnerability-assessment",
+    "security-tools",
+    "tls",
+    "cve",
+    "asyncio",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Information Technology",
+    "Intended Audience :: System Administrators",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+]
+# Pinned runtime dependencies. Keep this list identical to requirements.txt
+# (tests/test_packaging.py enforces it); upgrade and re-pin deliberately.
+dependencies = [
+    "aiohttp==3.14.5",
+    "jinja2==3.1.6",
+    "typer==0.28.0",
+    "colorama==0.4.6",
+    "cryptography==51.0.1",
+    "aiosqlite==0.22.1",
+    "psutil==7.2.2",
+    "paramiko==5.1.0",
+    "pywinrm==0.5.0",
+    "rich==15.0.0",
+    "click==8.5.1",
+    "platformdirs==4.14.5",
+]
+
+[project.urls]
+Homepage = "https://github.com/KyrilosKamal/SecAppliance"
+Repository = "https://github.com/KyrilosKamal/SecAppliance"
+Issues = "https://github.com/KyrilosKamal/SecAppliance/issues"
+
+[project.scripts]
+secappliance = "main:app"
+
+# The version lives in exactly one place: main.__version__ (also printed by
+# `secappliance --version`). Setuptools reads it statically, without importing.
+[tool.setuptools.dynamic]
+version = { attr = "main.__version__" }
+
+# Layout note: main.py installs as a top-level module and core/, utils/,
+# config/ and reporting/ as sibling top-level packages. That mirrors the
+# repository layout, so the runtime path resolution in
+# core/report_generator.resource_path() and core/web_scanner._resolve_path()
+# (relative to Path(__file__).parent.parent) keeps working unchanged both in
+# a checkout and in site-packages, and the PyInstaller spec is unaffected.
+[tool.setuptools]
+py-modules = ["main"]
+
+[tool.setuptools.packages.find]
+include = ["core*", "utils*", "config*", "reporting*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+config = ["signatures.json"]
+"reporting.templates" = ["*.html", "*.css"]
