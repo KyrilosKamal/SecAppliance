@@ -5,6 +5,14 @@ All notable changes to SecAppliance are documented here. The format follows
 [Semantic Versioning](https://semver.org/). Engineering detail (problem, fix and
 how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md).
 
+## [Unreleased]
+
+### Added
+- **Project website** (`docs/index.html`): single-file landing page for
+  GitHub Pages (privacy-first positioning, install/quick-start, honest
+  limitations), served from `docs/` with `.nojekyll`. Live at
+  https://kyriloskamal.github.io/SecAppliance/ once Pages is enabled.
+
 ## [3.0.0] - 2026-12-12
 
 Stable production release: packaging, JSON/SARIF output, detection depth,

@@ -2,9 +2,11 @@
 
 **Asynchronous Network Security Scanner for Authorized Vulnerability Assessment**
 
+🌐 **Website:** https://kyriloskamal.github.io/SecAppliance/ *(live once GitHub Pages is enabled for this repo)*
+
 [![Python Version](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-567%20passing-brightgreen)](#development-and-testing)
+[![Tests](https://img.shields.io/badge/tests-646%20passing-brightgreen)](#development-and-testing)
 
 SecAppliance is an asynchronous network security scanner designed for authorized vulnerability assessments.
 

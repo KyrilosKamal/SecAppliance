@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SecAppliance — Privacy-First Network Security Scanner</title>
+<meta name="description" content="SecAppliance is an open-source asynchronous network security scanner for authorized vulnerability assessment. Privacy-first: zero external calls by default, online CVE/KEV/EPSS enrichment only with --online. HTML, JSON and SARIF reports.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="SecAppliance v3.0.0 — Privacy-First Network Security Scanner">
+<meta property="og:description" content="Open-source network scanner for authorized vulnerability assessment. Zero external calls by default; HTML/JSON/SARIF reports; 646 tests; Linux, Windows and macOS CI.">
+<meta property="og:url" content="https://kyriloskamal.github.io/SecAppliance/">
+<meta property="og:image" content="https://kyriloskamal.github.io/SecAppliance/report-screenshot.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Cpath d='M50 5 90 20v30c0 25-18 38-40 45C28 88 10 75 10 50V20z' fill='%232563eb'/%3E%3Cpath d='M35 50l10 10 20-22' stroke='white' stroke-width='9' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style>
+:root{
+  --bg:#0a1120; --bg2:#0d1730; --panel:#111d38; --panel2:#0f1a33;
+  --border:#1e2c4f; --text:#e6edf7; --muted:#9db0cc; --faint:#7288a8;
+  --blue:#3b82f6; --blue2:#2563eb; --cyan:#38bdf8; --green:#34d399;
+  --amber:#fbbf24; --radius:14px;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--text);
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  line-height:1.65;font-size:17px}
+a{color:var(--cyan);text-decoration:none}
+a:hover{text-decoration:underline}
+:focus-visible{outline:2px solid var(--cyan);outline-offset:2px}
+.wrap{max-width:1120px;margin:0 auto;padding:0 24px}
+header.site{position:sticky;top:0;z-index:10;background:rgba(10,17,32,.92);
+  backdrop-filter:blur(8px);border-bottom:1px solid var(--border)}
+.nav{display:flex;align-items:center;gap:28px;padding:14px 0}
+.logo{display:flex;align-items:center;gap:10px;font-weight:700;font-size:1.15rem;color:var(--text)}
+.logo:hover{text-decoration:none}
+.logo svg{flex:none}
+.nav nav{margin-left:auto;display:flex;gap:24px;font-size:.95rem}
+.nav nav a{color:var(--muted)}
+.nav nav a:hover{color:var(--text);text-decoration:none}
+.hero{background:radial-gradient(900px 480px at 75% -10%,#1d3a75 0%,transparent 60%),
+  radial-gradient(700px 420px at 10% 0%,#12305e 0%,transparent 55%),var(--bg2);
+  border-bottom:1px solid var(--border);padding:72px 0 64px}
+.hero-grid>*{min-width:0}
+.hero-grid{display:grid;grid-template-columns:1.05fr .95fr;gap:48px;align-items:center}
+.eyebrow{color:var(--cyan);font-weight:600;letter-spacing:.08em;text-transform:uppercase;font-size:.8rem;margin:0 0 14px}
+h1{font-size:2.9rem;line-height:1.12;margin:0 0 18px;letter-spacing:-.01em}
+h1 .accent{color:var(--blue)}
+.lede{color:var(--muted);font-size:1.13rem;margin:0 0 26px;max-width:34em}
+.badges{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 28px;padding:0;list-style:none}
+.badges li{border:1px solid var(--border);background:var(--panel);color:var(--muted);
+  border-radius:999px;padding:4px 13px;font-size:.85rem;font-weight:600}
+.badges li strong{color:var(--text);font-weight:700}
+.cta{display:flex;flex-wrap:wrap;gap:12px}
+.btn{display:inline-block;border-radius:10px;padding:12px 22px;font-weight:600;font-size:1rem;
+  border:1px solid var(--border);color:var(--text);background:var(--panel)}
+.btn:hover{text-decoration:none;border-color:var(--blue)}
+.btn.primary{background:var(--blue2);border-color:var(--blue2);color:#fff}
+.btn.primary:hover{background:var(--blue)}
+.shot{margin:0}
+.shot img{max-width:100%;width:100%;height:auto;display:block;border:1px solid var(--border);
+  border-radius:var(--radius);box-shadow:0 24px 60px rgba(0,0,0,.5)}
+.shot figcaption{color:var(--faint);font-size:.88rem;margin-top:10px;text-align:center}
+section{padding:64px 0}
+section.alt{background:var(--bg2);border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
+h2{font-size:1.9rem;margin:0 0 12px;letter-spacing:-.01em}
+.sub{color:var(--muted);max-width:46em;margin:0 0 36px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.card{background:var(--panel2);border:1px solid var(--border);border-radius:var(--radius);padding:24px}
+.card h3{margin:0 0 8px;font-size:1.08rem}
+.card p{margin:0;color:var(--muted);font-size:.96rem}
+.card .icon{width:38px;height:38px;border-radius:10px;background:#16294f;display:flex;
+  align-items:center;justify-content:center;margin-bottom:14px}
+.privacy{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.privacy .card{padding:28px}
+.privacy h3{font-size:1.2rem}
+.tag{display:inline-block;font-size:.78rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;
+  border-radius:6px;padding:2px 9px;margin-bottom:12px}
+.tag.default{background:#0b3527;color:var(--green)}
+.tag.optin{background:#3a2c07;color:var(--amber)}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.92em;
+  background:#16294f;border-radius:5px;padding:1px 6px;color:#cfe3ff}
+pre{background:#0a1428;border:1px solid var(--border);border-radius:var(--radius);
+  padding:20px 22px;overflow-x:auto;margin:0}
+pre code{background:none;padding:0;color:#d7e6fb;font-size:.93rem;line-height:1.7}
+pre .c{color:var(--faint)}
+.codeblock{position:relative;margin-bottom:18px}
+.copy{position:absolute;top:10px;right:10px;background:var(--panel);color:var(--muted);
+  border:1px solid var(--border);border-radius:8px;padding:5px 12px;font-size:.82rem;cursor:pointer}
+.copy:hover{color:var(--text);border-color:var(--blue)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:36px;align-items:start}
+ul.plain{margin:0;padding-left:1.2em;color:var(--muted)}
+ul.plain li{margin-bottom:10px}
+ul.plain strong{color:var(--text)}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:18px;text-align:center}
+.stat{background:var(--panel2);border:1px solid var(--border);border-radius:var(--radius);padding:24px 12px}
+.stat .n{font-size:1.9rem;font-weight:800;color:var(--cyan);display:block;line-height:1.1}
+.stat .l{color:var(--muted);font-size:.9rem}
+.notice{border:1px solid #3a2c07;background:#1d1808;border-radius:var(--radius);padding:20px 24px;color:#e8d9ae}
+.notice strong{color:var(--amber)}
+footer{border-top:1px solid var(--border);padding:40px 0 48px;color:var(--muted);font-size:.95rem}
+.foot{display:flex;flex-wrap:wrap;gap:16px 36px;align-items:baseline}
+.foot .spacer{flex:1}
+@media (max-width:900px){
+  .hero-grid,.privacy,.two{grid-template-columns:1fr}
+  .grid{grid-template-columns:1fr 1fr}
+  .stats{grid-template-columns:1fr 1fr}
+  h1{font-size:2.2rem}
+  .nav nav{display:none}
+  section{padding:48px 0}
+  .hero{padding:48px 0 44px}
+}
+@media (max-width:560px){.grid{grid-template-columns:1fr}}
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  *,*::before,*::after{transition:none!important;animation:none!important}
+}
+</style>
+</head>
+<body>
+
+<header class="site">
+  <div class="wrap nav">
+    <a class="logo" href="./" aria-label="SecAppliance home">
+      <svg width="28" height="28" viewBox="0 0 100 100" aria-hidden="true"><path d="M50 5 90 20v30c0 25-18 38-40 45C28 88 10 75 10 50V20z" fill="#2563eb"/><path d="M35 50l10 10 20-22" stroke="#fff" stroke-width="9" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      SecAppliance
+    </a>
+    <nav aria-label="Sections">
+      <a href="#privacy">Privacy</a>
+      <a href="#features">Features</a>
+      <a href="#install">Install</a>
+      <a href="#limitations">Limitations</a>
+      <a href="https://github.com/KyrilosKamal/SecAppliance">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+<div class="hero">
+  <div class="wrap hero-grid">
+    <div>
+      <p class="eyebrow">Open-source network security scanner</p>
+      <h1>Know your network.<br><span class="accent">Trust your report.</span></h1>
+      <p class="lede">SecAppliance discovers hosts, scans ports, checks web and TLS
+      configuration, maps services to known CVEs, and produces executive reports —
+      for authorized vulnerability assessment in labs and production networks you own.</p>
+      <ul class="badges">
+        <li><strong>v3.0.0</strong> stable</li>
+        <li>MIT license</li>
+        <li>Python 3.11+</li>
+        <li><strong>646</strong> tests</li>
+        <li>Linux · Windows · macOS CI</li>
+      </ul>
+      <div class="cta">
+        <a class="btn primary" href="https://github.com/KyrilosKamal/SecAppliance">View on GitHub</a>
+        <a class="btn" href="https://github.com/KyrilosKamal/SecAppliance/releases/tag/v3.0.0">Latest release</a>
+        <a class="btn" href="sample-report.html">Sample report</a>
+      </div>
+    </div>
+    <figure class="shot">
+      <img src="report-screenshot.png" width="1280" height="1245"
+           alt="SecAppliance executive report from a loopback scan, showing scope, offline mode, finding counts by severity, and open ports">
+      <figcaption>Executive report from a loopback scan (offline mode).
+      <a href="sample-report.html">Open the full sanitized sample</a>.</figcaption>
+    </figure>
+  </div>
+</div>
+
+<section id="privacy">
+  <div class="wrap">
+    <h2>Privacy-first by default</h2>
+    <p class="sub">A security tool should not phone home. Since v3.0.0, a default
+    SecAppliance scan makes <strong>zero external calls</strong> — online enrichment
+    happens only when you explicitly ask for it, and the report always states
+    which mode ran.</p>
+    <div class="privacy">
+      <div class="card">
+        <span class="tag default">Default</span>
+        <h3>Offline, always</h3>
+        <p>No CIRCL, no CISA KEV, no FIRST EPSS. Findings come from the bundled,
+        versioned local signature database and your own network. The report's
+        Scan Limitations section states that online sources were not queried —
+        so an absence of online findings is never read as a clean result.</p>
+      </div>
+      <div class="card">
+        <span class="tag optin">Opt-in</span>
+        <h3><code>--online</code> when you want it</h3>
+        <p>Add one flag to enable live CVE lookup with CPE and version-range
+        matching, plus KEV known-exploited and EPSS exploit-probability
+        enrichment — cached, and fail-open to an honest “Unknown” when a
+        source cannot be reached. Nothing is invented.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="features" class="alt">
+  <div class="wrap">
+    <h2>What it does</h2>
+    <p class="sub">One asynchronous engine, bounded and rate-limited, with
+    honest result states at every step: <code>accepted</code>,
+    <code>rejected</code>, or <code>not testable</code> — never a silent pass.</p>
+    <div class="grid">
+      <div class="card">
+        <div class="icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg></div>
+        <h3>Discovery &amp; port scanning</h3>
+        <p>Host discovery, bounded worker pool, banner grabbing, and a
+        <code>--rate</code> limit on connection attempts so scans stay polite
+        on production networks.</p>
+      </div>
+      <div class="card">
+        <div class="icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></div>
+        <h3>Web &amp; TLS checks</h3>
+        <p>Security headers, certificate expiry/key/signature analysis, obsolete
+        TLS 1.0/1.1 detection, and weak cipher groups — each probe classified
+        accepted, rejected, or not testable.</p>
+      </div>
+      <div class="card">
+        <div class="icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2"><path d="M12 3v3m0 12v3M3 12h3m12 0h3"/><circle cx="12" cy="12" r="4"/></svg></div>
+        <h3>Detection depth</h3>
+        <p>Real version parsing and affected-range matching — fixed versions
+        don't flag. CPE matching with labelled confidence, KEV + EPSS
+        enrichment in online mode.</p>
+      </div>
+      <div class="card">
+        <div class="icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2"><path d="m8 9-4 3 4 3m8-6 4 3-4 3"/></svg></div>
+        <h3>Credentialed collection</h3>
+        <p>Optional SSH (password or <code>--ssh-key</code>) and WinRM audits.
+        Credentials never travel in command-line arguments, secrets are
+        scrubbed from logs, and guards stop credentials reaching a whole range.</p>
+      </div>
+      <div class="card">
+        <div class="icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/></svg></div>
+        <h3>Reports &amp; CI gating</h3>
+        <p>Executive HTML, JSON, and SARIF 2.1.0 from the same findings list.
+        <code>--fail-on high</code> exits non-zero for pipeline gates; SARIF
+        drops into GitHub code scanning.</p>
+      </div>
+      <div class="card">
+        <div class="icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2"><path d="M12 3 4 6v6c0 4 3.4 7.4 8 9 4.6-1.6 8-5 8-9V6z"/><path d="m9 12 2 2 4-4"/></svg></div>
+        <h3>Scope &amp; accountability</h3>
+        <p><code>--exclude</code>, <code>--max-hosts</code>,
+        <code>--i-have-authorization</code>, and <code>--operator</code> are
+        recorded in every report — scope and ownership, documented.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="stats">
+      <div class="stat"><span class="n">646</span><span class="l">offline tests</span></div>
+      <div class="stat"><span class="n">3 OS</span><span class="l">Linux · Windows · macOS CI</span></div>
+      <div class="stat"><span class="n">0</span><span class="l">external calls by default</span></div>
+      <div class="stat"><span class="n">MIT</span><span class="l">open-source license</span></div>
+    </div>
+  </div>
+</section>
+
+<section id="install" class="alt">
+  <div class="wrap two">
+    <div>
+      <h2>Install</h2>
+      <p class="sub">Not on PyPI — install straight from GitHub.
+      <a href="https://pipx.pypa.io/">pipx</a> gives SecAppliance its own
+      isolated environment and puts the <code>secappliance</code> command on
+      your PATH.</p>
+      <div class="codeblock">
+        <button class="copy" type="button" data-copy="pipx install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.0.0">Copy</button>
+        <pre><code>pipx install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.0.0
+<span class="c"># or, in a virtual environment you manage:</span>
+pip install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.0.0</code></pre>
+      </div>
+      <div class="codeblock">
+        <button class="copy" type="button" data-copy="secappliance --version">Copy</button>
+        <pre><code>secappliance --version   <span class="c"># SecAppliance 3.0.0</span>
+secappliance --help</code></pre>
+      </div>
+      <p class="sub">Prefer source? Clone the repo and run
+      <code>python main.py</code> inside a virtual environment — see the
+      <a href="https://github.com/KyrilosKamal/SecAppliance#installation">README</a>.</p>
+    </div>
+    <div>
+      <h2>Quick start</h2>
+      <p class="sub">Point it at systems you own or are authorized to test.</p>
+      <div class="codeblock">
+        <button class="copy" type="button" data-copy="secappliance -t 192.168.1.0/24 --operator &quot;Your Name&quot; --i-have-authorization">Copy</button>
+        <pre><code><span class="c"># Default: fully offline, zero external calls</span>
+secappliance -t 192.168.1.0/24 \
+  --operator "Your Name" --i-have-authorization
+
+<span class="c"># Opt in to CIRCL + KEV/EPSS enrichment</span>
+secappliance -t 192.168.1.10 --online
+
+<span class="c"># All report formats, fail CI on high findings</span>
+secappliance -t 192.168.1.10 \
+  --format all --fail-on high</code></pre>
+      </div>
+      <p class="sub">Every report records its scope, operator, CVE mode, and
+      scan limitations — what could not be tested is stated, not hidden.</p>
+    </div>
+  </div>
+</section>
+
+<section id="limitations">
+  <div class="wrap">
+    <h2>Honest limitations</h2>
+    <p class="sub">SecAppliance is a focused scanner, not a Nessus replacement.
+    Knowing where it stops is part of trusting what it says.</p>
+    <div class="two">
+      <ul class="plain">
+        <li><strong>TCP-connect only.</strong> No UDP scanning, no OS fingerprinting.</li>
+        <li><strong>Banner-based identification.</strong> Passive banners on
+        non-HTTP ports; distro backported fixes are invisible to version matching.</li>
+        <li><strong>Small offline database.</strong> The bundled signature file
+        holds 7 curated entries with sourced ranges; depth comes from
+        <code>--online</code> CPE/range matching.</li>
+      </ul>
+      <ul class="plain">
+        <li><strong>Discovery can miss firewalled hosts</strong> that drop every
+        probe port — use <code>--no-discovery</code> when in doubt.</li>
+        <li><strong>Some TLS checks depend on local OpenSSL.</strong> Where a
+        check cannot run, the report says <code>not testable</code> — never clean.</li>
+        <li><strong>Online matches are leads,</strong> not definitive conclusions;
+        low-confidence matches are labelled as such.</li>
+      </ul>
+    </div>
+    <div class="notice" style="margin-top:36px">
+      <strong>Authorized use only.</strong> Scan only systems you own or have
+      explicit written permission to test. SecAppliance records your
+      authorization attestation and operator name in every report.
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap foot">
+    <span>SecAppliance v3.0.0 · MIT License</span>
+    <span>Built by <a href="https://kyriloskamal.github.io/KyrilosKamal/">Kyrillos Kamal</a></span>
+    <span class="spacer"></span>
+    <a href="https://github.com/KyrilosKamal/SecAppliance">GitHub</a>
+    <a href="https://github.com/KyrilosKamal/SecAppliance/releases/tag/v3.0.0">Release v3.0.0</a>
+    <a href="sample-report.html">Sample report</a>
+  </div>
+</footer>
+
+<script>
+// Copy buttons: progressive enhancement only — the page works fully without JS.
+document.querySelectorAll("[data-copy]").forEach(function (btn) {
+  btn.addEventListener("click", function () {
+    var text = btn.getAttribute("data-copy");
+    function done() { btn.textContent = "Copied"; setTimeout(function () { btn.textContent = "Copy"; }, 1600); }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () { btn.textContent = "Copy failed"; });
+    } else {
+      var ta = document.createElement("textarea");
+      ta.value = text; document.body.appendChild(ta); ta.select();
+      try { document.execCommand("copy"); done(); } catch (e) { btn.textContent = "Copy failed"; }
+      document.body.removeChild(ta);
+    }
+  });
+});
+</script>
+</body>
+</html>
