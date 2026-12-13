@@ -398,8 +398,11 @@ def test_sec02_cli_hostname_multi_ip_requires_flag(monkeypatch, workdir):
     import main as main_module
 
     _make_platform_dir_unwritable(monkeypatch, workdir)
-    monkeypatch.setattr(main_module, "resolve_hostname_addresses",
-                        lambda hostname: ["10.0.0.1", "10.0.0.2"])
+    async def _resolve(hostname, timeout=None):
+        return ["10.0.0.1", "10.0.0.2"]
+
+    monkeypatch.setattr(
+        main_module, "resolve_hostname_addresses_async", _resolve)
     monkeypatch.setattr(
         "typer.prompt",
         lambda *a, **k: (_ for _ in ()).throw(
@@ -420,8 +423,11 @@ def test_sec02_cli_hostname_multi_ip_with_flag_pins_final_set(
     import main as main_module
 
     _make_platform_dir_unwritable(monkeypatch, workdir)
-    monkeypatch.setattr(main_module, "resolve_hostname_addresses",
-                        lambda hostname: ["10.0.0.1", "10.0.0.2"])
+    async def _resolve(hostname, timeout=None):
+        return ["10.0.0.1", "10.0.0.2"]
+
+    monkeypatch.setattr(
+        main_module, "resolve_hostname_addresses_async", _resolve)
     monkeypatch.setenv("SECAPPLIANCE_PASSWORD", "secret")
     captured = {}
 
@@ -619,6 +625,9 @@ def test_db01_backup_failure_aborts_migration(workdir, monkeypatch):
         conn.close()
 
 
+@pytest.mark.skipif(os.name == "nt",
+                    reason="chmod does not make directories unwritable on Windows; "
+                           "backup-failure abort is covered by the mocked test")
 def test_db01_readonly_backup_path_aborts_migration(workdir, monkeypatch):
     db_path = workdir / "legacy.db"
     _make_legacy_db(db_path)
