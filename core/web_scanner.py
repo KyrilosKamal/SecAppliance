@@ -140,6 +140,57 @@ def validate_header_value(name: str, value: str):
 
 
 
+class PinnedResolver(aiohttp.abc.AbstractResolver):
+    """aiohttp resolver that only returns pre-validated addresses (SEC-01).
+
+    The mapping is filled per fetch, per hop, with exactly the addresses
+    that passed the exclusion/scope checks for that hop. A hostname that
+    was never validated raises instead of falling back to system DNS, so
+    a DNS answer that changes between validation and connection (or a
+    redirect to an unvalidated name) can never widen where the scanner
+    connects. The URL keeps the original hostname, so aiohttp still
+    sends the original Host header and TLS SNI / certificate hostname.
+    """
+
+    def __init__(self, pinned=None):
+        self.pinned: Dict[str, List[str]] = {
+            str(host).lower().rstrip("."): list(addresses)
+            for host, addresses in (pinned or {}).items()
+        }
+
+    def pin(self, hostname: str, addresses: List[str]) -> None:
+        self.pinned[str(hostname).lower().rstrip(".")] = list(addresses)
+
+    async def resolve(self, host, port=0, family=socket.AF_UNSPEC):
+        addresses = self.pinned.get(str(host).lower().rstrip("."))
+        if not addresses:
+            raise OSError(
+                f"refusing to resolve unvalidated hostname {host!r}: "
+                "no pinned addresses (SEC-01)")
+        entries = []
+        for address in addresses:
+            parsed = ipaddress.ip_address(address)
+            addr_family = (socket.AF_INET6 if parsed.version == 6
+                           else socket.AF_INET)
+            if family not in (socket.AF_UNSPEC, addr_family):
+                continue
+            entries.append({
+                "hostname": host,
+                "host": address,
+                "port": port,
+                "family": addr_family,
+                "proto": 0,
+                "flags": socket.AI_NUMERICHOST,
+            })
+        if not entries:
+            raise OSError(
+                f"no pinned address for {host!r} in the requested family")
+        return entries
+
+    async def close(self) -> None:
+        return None
+
+
 class WebScanner:
     #: Conventional HTTPS ports: assumed TLS without spending a probe handshake.
     KNOWN_TLS_PORTS = frozenset({443, 8443})
@@ -339,8 +390,37 @@ class WebScanner:
             for network in self._authorized_networks
         )
 
+    async def _validated_addresses(self, hostname: str) -> List[str]:
+        """Resolve ``hostname`` and exclusion-check EVERY answer (SEC-01).
+
+        Same-host and authorized-hostname destinations get no bypass:
+        the name is resolved fresh for this hop and the hop is rejected
+        when any answer is excluded or unusable. Raises ValueError with
+        the rejection reason; returns the approved addresses to pin.
+        """
+        try:
+            ipaddress.ip_address(hostname)
+            addresses = [hostname]
+        except ValueError:
+            try:
+                addresses = await self._resolve_for_scope(hostname)
+            except Exception:
+                raise ValueError(
+                    "destination could not be resolved") from None
+        if not addresses:
+            raise ValueError("destination could not be resolved")
+        for address in addresses:
+            try:
+                ipaddress.ip_address(address)
+            except ValueError:
+                raise ValueError(
+                    "destination resolved to an invalid address") from None
+        if any(is_excluded(address, self.exclude) for address in addresses):
+            raise ValueError("destination is excluded")
+        return list(addresses)
+
     async def _redirect_allowed(self, current_url: str, next_url: str,
-                                original_port: int) -> Tuple[bool, str]:
+                                original_port: int) -> Tuple[bool, str, List[str]]:
         """Decide whether one redirect hop stays inside the authorized scope.
 
         Policy (SEC-01): same host on the same port (or an http->https
@@ -348,46 +428,42 @@ class WebScanner:
         different port — is followed only when the destination address is
         inside the authorized target scope, is not excluded, and the port
         is one the operator asked to web-scan (or the original port).
+        Every hop is resolved and exclusion-checked first, same-host and
+        authorized-hostname hops included; the returned addresses are
+        the only ones the connection may use (pinned by the caller).
         Excluded destinations are never followed.
         """
         current = urlsplit(current_url)
         nxt = urlsplit(next_url)
         if nxt.scheme not in ("http", "https") or not nxt.hostname:
-            return False, "unsupported redirect scheme or missing host"
+            return False, "unsupported redirect scheme or missing host", []
         next_host = nxt.hostname.lower().rstrip(".")
         current_host = (current.hostname or "").lower().rstrip(".")
         next_port = nxt.port or (443 if nxt.scheme == "https" else 80)
         current_port = current.port or (443 if current.scheme == "https" else 80)
 
-        # Resolve the destination once for the exclusion/scope checks.
         try:
-            ipaddress.ip_address(next_host)
-            addresses = [next_host]
-        except ValueError:
-            if next_host == current_host or next_host in self._authorized_hostnames:
-                addresses = []
-            else:
-                try:
-                    addresses = await self._resolve_for_scope(next_host)
-                except Exception:
-                    return False, "redirect destination could not be resolved"
-                if not addresses:
-                    return False, "redirect destination could not be resolved"
-        if any(is_excluded(address, self.exclude) for address in addresses):
-            return False, "redirect destination is excluded"
+            addresses = await self._validated_addresses(next_host)
+        except ValueError as exc:
+            reason = str(exc)
+            if reason == "destination is excluded":
+                reason = "redirect destination is excluded"
+            elif "could not be resolved" in reason:
+                reason = "redirect destination could not be resolved"
+            return False, reason, []
 
         if next_host == current_host and (
                 next_port == current_port
                 or (current.scheme == "http" and nxt.scheme == "https"
                     and next_port == 443)):
-            return True, ""
+            return True, "", addresses
         if next_host in self._authorized_hostnames and (
                 next_port == original_port or next_port in self._authorized_ports):
-            return True, ""
+            return True, "", addresses
         if addresses and all(self._in_authorized_scope(a) for a in addresses) and (
                 next_port == original_port or next_port in self._authorized_ports):
-            return True, ""
-        return False, "redirect destination is outside the authorized scope"
+            return True, "", addresses
+        return False, "redirect destination is outside the authorized scope", []
 
     async def _fetch_headers(self, url: str, ssl_context, original_port: int):
         """GET ``url`` following only scope-approved redirects (SEC-01).
@@ -397,48 +473,93 @@ class WebScanner:
         recorded as a scan limitation. Raises SSLCertVerificationError so
         the caller can retry the whole chain without verification, exactly
         as before.
+
+        Every hop (the initial URL included) is resolved, checked against
+        the exclusions, and pinned: the per-fetch session's connector uses
+        a PinnedResolver holding only the validated addresses for the hop
+        being fetched, with connection reuse and DNS caching disabled, so
+        the connection can only go to an address validated for that hop.
+        The URL hostname is never rewritten, preserving Host and TLS SNI.
+        A non-aiohttp ``self.session`` is an explicit test seam and is used
+        as injected; production sessions come from ``__aenter__``.
         """
-        visited = {url}
-        current_url = url
-        for _hop in range(self.MAX_REDIRECTS + 1):
-            if self.rate_limiter is not None:
-                await self.rate_limiter.acquire()
-            async with self.session.get(
-                    current_url, ssl=ssl_context, allow_redirects=False) as response:
-                headers = response.headers
-                status = response.status
-                location = headers.get("Location")
-            if status not in (301, 302, 303, 307, 308) or not location:
-                if current_url != url:
+        pinned = PinnedResolver()
+        own_session = isinstance(self.session, aiohttp.ClientSession)
+        session = self.session
+        if own_session:
+            connector = aiohttp.TCPConnector(
+                resolver=pinned,
+                family=socket.AF_UNSPEC,
+                use_dns_cache=False,
+                force_close=True,
+                enable_cleanup_closed=True,
+            )
+            session = aiohttp.ClientSession(
+                timeout=self.timeout, connector=connector)
+        try:
+            visited = {url}
+            current_url = url
+            headers = {}
+            for _hop in range(self.MAX_REDIRECTS + 1):
+                host = (urlsplit(current_url).hostname or "").lower().rstrip(".")
+                if own_session:
+                    # Validate + pin this hop before connecting. For a
+                    # redirect hop this re-checks the answer the redirect
+                    # decision just approved; for the initial URL it is
+                    # the exclusion check that keeps a hostname target
+                    # from resolving into excluded space at fetch time.
+                    if _hop == 0:
+                        try:
+                            addresses = await self._validated_addresses(host)
+                        except ValueError as exc:
+                            raise ConnectionError(
+                                f"web target {host} was not contacted: "
+                                f"{exc}") from None
+                        pinned.pin(host, addresses)
+                if self.rate_limiter is not None:
+                    await self.rate_limiter.acquire()
+                async with session.get(
+                        current_url, ssl=ssl_context,
+                        allow_redirects=False) as response:
+                    headers = response.headers
+                    status = response.status
+                    location = headers.get("Location")
+                if status not in (301, 302, 303, 307, 308) or not location:
+                    if current_url != url:
+                        self._record_limitations([
+                            f"Headers for {url} were obtained after a redirect "
+                            f"to {current_url}; findings are attributed to the "
+                            f"final URL."
+                        ], log=False)
+                    return headers, current_url
+                next_url = urljoin(current_url, location)
+                if next_url in visited:
                     self._record_limitations([
-                        f"Headers for {url} were obtained after a redirect "
-                        f"to {current_url}; findings are attributed to the "
-                        f"final URL."
-                    ], log=False)
-                return headers, current_url
-            next_url = urljoin(current_url, location)
-            if next_url in visited:
-                self._record_limitations([
-                    f"Redirect loop at {current_url} -> {next_url} was not "
-                    f"followed further; headers are from the redirect response."
-                ])
-                return headers, current_url
-            allowed, reason = await self._redirect_allowed(
-                current_url, next_url, original_port)
-            if not allowed:
-                self._record_limitations([
-                    f"Redirect from {current_url} to {next_url} was not "
-                    f"followed ({reason}); headers are from the redirect "
-                    f"response of the authorized host."
-                ])
-                return headers, current_url
-            visited.add(next_url)
-            current_url = next_url
-        self._record_limitations([
-            f"Redirect chain from {url} exceeded {self.MAX_REDIRECTS} hops "
-            f"and was not followed further."
-        ])
-        return headers, current_url
+                        f"Redirect loop at {current_url} -> {next_url} was not "
+                        f"followed further; headers are from the redirect response."
+                    ])
+                    return headers, current_url
+                allowed, reason, addresses = await self._redirect_allowed(
+                    current_url, next_url, original_port)
+                if not allowed:
+                    self._record_limitations([
+                        f"Redirect from {current_url} to {next_url} was not "
+                        f"followed ({reason}); headers are from the redirect "
+                        f"response of the authorized host."
+                    ])
+                    return headers, current_url
+                next_host = (urlsplit(next_url).hostname or "").lower().rstrip(".")
+                pinned.pin(next_host, addresses)
+                visited.add(next_url)
+                current_url = next_url
+            self._record_limitations([
+                f"Redirect chain from {url} exceeded {self.MAX_REDIRECTS} hops "
+                f"and was not followed further."
+            ])
+            return headers, current_url
+        finally:
+            if own_session:
+                await session.close()
 
     async def check_headers(self, host: str, port: int, is_https: bool) -> Tuple[List[Dict[str, str]], Optional[str]]:
         """

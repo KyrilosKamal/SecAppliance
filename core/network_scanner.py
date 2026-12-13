@@ -276,8 +276,11 @@ class NetworkScanner:
             discovery_timeout: Seconds to wait for a discovery probe.
             dns_timeout: Seconds to wait for a single reverse DNS lookup.
             dns_concurrency: Maximum simultaneous reverse DNS lookups.
-            creds_all_hosts: The CLI already required this opt-in before a range
-                scan with credentials; recorded here for completeness.
+            creds_all_hosts: Required opt-in before credentials are sent to
+                more than one host. Enforced here against the final
+                resolved/pinned host set (a hostname resolving to several
+                addresses counts), not only by the CLI's target-string
+                shape (SEC-02).
             exclude: Networks whose addresses are never probed or stored.
             rate_limiter: Shared limiter for new connection attempts (None
                 disables pacing).
@@ -323,10 +326,12 @@ class NetworkScanner:
         # REL-01: attempted/succeeded/failed/skipped host scans plus
         # affected targets/reasons; drives partial status + completeness.
         self.coverage = new_coverage()
-        # Ports covered by the port scan, and whether credentials must be
-        # restricted to hosts that actually expose the auth service.
+        # Ports covered by the port scan. Credential collection is
+        # fail-closed against this set for every host, single-host scans
+        # included (SEC-02); auth_port_guard is retained for callers that
+        # still set it, but no longer disables the guard.
         self.scanned_ports: set = set()
-        self.auth_port_guard = False
+        self.auth_port_guard = True
         self.accept_unknown_hosts = accept_unknown_hosts
         self.accept_invalid_certs = accept_invalid_certs
         self.force = force
@@ -638,22 +643,38 @@ class NetworkScanner:
             connections = []
             status = "success"
 
-            # With a range and credentials, only talk to hosts that actually
-            # expose the auth service. When that port was never scanned there is
-            # nothing to go on, so the attempt is made as before.
-            if credentials and self.auth_port_guard:
+            # SEC-02 fail-closed, for single-host and range scans alike:
+            # credentials are only sent when the auth port was scanned
+            # AND found open on this host. Scanned-but-closed records
+            # no_service; never-scanned records not_scanned. Either way
+            # no collector is built and the reason reaches DB/report.
+            if credentials:
                 auth_port = self._auth_port_for(credentials.get("auth_type", "winrm"))
-                if auth_port in self.scanned_ports:
-                    open_by_host = await self.db.get_open_port_numbers(scan_id)
-                    if host_id is None or auth_port not in open_by_host.get(host_id, set()):
-                        logger.info(
-                            f"Skipping credentialed collection for {target}: "
-                            f"auth port {auth_port} is not open"
-                        )
-                        await self.db.add_active_connections(
-                            scan_id, [], "no_service", host_id=host_id
-                        )
-                        return
+                if auth_port not in self.scanned_ports:
+                    logger.info(
+                        f"Skipping credentialed collection for {target}: "
+                        f"auth port {auth_port} was not scanned"
+                    )
+                    self.limitations.add(
+                        f"Credentialed collection for {target} was skipped: "
+                        f"auth port {auth_port} was not scanned, so no "
+                        "credentials were sent. Include it in --ports to "
+                        "enable collection."
+                    )
+                    await self.db.add_active_connections(
+                        scan_id, [], "not_scanned", host_id=host_id
+                    )
+                    return
+                open_by_host = await self.db.get_open_port_numbers(scan_id)
+                if host_id is None or auth_port not in open_by_host.get(host_id, set()):
+                    logger.info(
+                        f"Skipping credentialed collection for {target}: "
+                        f"auth port {auth_port} is not open"
+                    )
+                    await self.db.add_active_connections(
+                        scan_id, [], "no_service", host_id=host_id
+                    )
+                    return
 
             if credentials:
                 # Attempt remote collection
@@ -673,9 +694,10 @@ class NetworkScanner:
                         collector.collect_connections,
                         target,
                         credentials["username"],
-                        credentials["password"],
+                        credentials.get("password"),
                         credentials["auth_type"],
                         key_file=credentials.get("key_file"),
+                        passphrase=credentials.get("passphrase"),
                     )
                     # REL-02: branch on the structured status. A plain
                     # list (older fakes) is success / success-zero.
@@ -1085,13 +1107,24 @@ class NetworkScanner:
         # is scanned exactly as before.
         use_discovery = self.discovery and self._expands_to_multiple_hosts(targets)
         self.discovery_stats = {"probed": 0, "alive": 0}
-        # Credentials are only checked against the auth port for range scans; a
-        # single host keeps the previous behaviour. A hostname resolving to
-        # several addresses counts as a range for this guard.
+        # SEC-02: --creds-all-hosts is enforced against the final
+        # resolved/pinned host set, before anything is scanned. A
+        # hostname that resolved to several addresses is a multi-host
+        # credential target even though its target string looked single.
+        if credentials and not self.creds_all_hosts:
+            final_hosts = list(itertools.islice(
+                self._iter_hosts(pinned_targets), 2))
+            if len(final_hosts) > 1:
+                raise ValueError(
+                    "credentials would be sent to more than one host "
+                    f"(final resolved target set includes "
+                    f"{', '.join(final_hosts)}, ...). Pass "
+                    "--creds-all-hosts to confirm."
+                )
+        # The auth-port guard applies to every host, single-host scans
+        # included (SEC-02).
         self.scanned_ports = set(ports)
-        self.auth_port_guard = (
-            self._expands_to_multiple_hosts(targets) or len(pinned_targets) > 1
-        )
+        self.auth_port_guard = True
 
         # Work items are generated lazily so large target ranges do not
         # exhaust memory.

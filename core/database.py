@@ -1,6 +1,8 @@
 import asyncio
 import json
+import os
 import sqlite3
+from urllib.parse import quote
 import aiosqlite
 from pathlib import Path
 from typing import Optional, List, Dict, Any
@@ -205,6 +207,25 @@ class DatabaseManager:
                 # fresh. Either way the migrator starts from version 0.
                 scans_existed = await _table_exists(self.connection, "scans")
 
+                # DB-01: an existing database with pending migrations is
+                # backed up (and the backup verified) BEFORE any DDL runs.
+                # A backup failure aborts initialization with the original
+                # database and its schema version untouched — migrating
+                # without a verified copy is never acceptable.
+                if scans_existed:
+                    current = await self._stored_schema_version()
+                    if any(version > current
+                           for version, _name, _fn in MIGRATIONS):
+                        try:
+                            await asyncio.to_thread(
+                                self._backup_database, current)
+                        except Exception as e:
+                            raise RuntimeError(
+                                "Pre-migration backup failed; migration "
+                                f"aborted and the database was left "
+                                f"unchanged: {e}"
+                            ) from e
+
                 # Create scans table
                 await self.connection.execute("""
                     CREATE TABLE IF NOT EXISTS scans (
@@ -364,13 +385,6 @@ class DatabaseManager:
                     logger.info("Fresh database: applying all schema migrations")
 
                 current = await self._current_schema_version()
-                pending = any(version > current for version, _name, _fn in MIGRATIONS)
-                if scans_existed and pending:
-                    # Never migrate an existing database without a copy first.
-                    try:
-                        await asyncio.to_thread(self._backup_database, current)
-                    except Exception as e:
-                        logger.warning(f"Could not back up the database before migrating: {e}")
                 current = await self._apply_migrations(current)
 
                 await self.connection.commit()
@@ -386,27 +400,86 @@ class DatabaseManager:
         """Path of the pre-migration copy for a given schema version."""
         return self.db_path.with_name(f"{self.db_path.name}.bak-v{version}")
 
+    @staticmethod
+    def _verify_backup(path: Path) -> None:
+        """Raise unless ``path`` is a non-empty, intact SQLite database.
+
+        DB-01: existence alone proves nothing — a truncated or corrupt
+        copy must abort the migration exactly like a failed copy.
+        """
+        if not path.is_file() or path.stat().st_size == 0:
+            raise OSError(f"backup {path} is missing or empty")
+        with path.open("rb") as handle:
+            header = handle.read(16)
+        if header != b"SQLite format 3\x00":
+            raise OSError(f"backup {path} is not a SQLite database")
+        connection = sqlite3.connect(
+            f"file:{quote(str(path))}?mode=ro", uri=True)
+        try:
+            row = connection.execute("PRAGMA quick_check").fetchone()
+        finally:
+            connection.close()
+        if not row or row[0] != "ok":
+            raise OSError(
+                f"backup {path} failed its integrity check: "
+                f"{row[0] if row else 'no result'}")
+
     def _backup_database(self, version: int) -> None:
         """Copy the database with sqlite's backup API before migrating it.
 
         Blocking; call via asyncio.to_thread. An existing backup is never
-        overwritten, so a failed upgrade can be repeated safely.
+        overwritten, so a failed upgrade can be repeated safely — but it
+        is verified first, and an unverifiable existing backup raises
+        (DB-01) instead of being silently trusted or replaced. A new
+        backup is written to a temporary sibling, verified, and only
+        then moved into place, so a failed copy never leaves a partial
+        file that a retry would mistake for a valid backup.
         """
         target = self._backup_path(version)
         if target.exists():
+            self._verify_backup(target)
             logger.debug(f"Pre-migration backup already exists: {target}")
             return
 
-        source = sqlite3.connect(str(self.db_path))
+        temporary = target.with_name(f"{target.name}.tmp-{os.getpid()}")
         try:
-            destination = sqlite3.connect(str(target))
+            source = sqlite3.connect(str(self.db_path))
             try:
-                source.backup(destination)
+                destination = sqlite3.connect(str(temporary))
+                try:
+                    source.backup(destination)
+                finally:
+                    destination.close()
             finally:
-                destination.close()
-        finally:
-            source.close()
+                source.close()
+            self._verify_backup(temporary)
+            if target.exists():
+                # Another process won the race; keep theirs (verified),
+                # never overwrite.
+                self._verify_backup(target)
+                temporary.unlink()
+            else:
+                temporary.replace(target)
+        except BaseException:
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
+            raise
         logger.info(f"Database backed up before migration: {target}")
+
+    async def _stored_schema_version(self) -> int:
+        """Stored schema version without creating anything (0 if absent).
+
+        Used before the pre-migration backup, when the database must
+        still be byte-for-byte the operator's original (DB-01).
+        """
+        if not await _table_exists(self.connection, "schema_version"):
+            return 0
+        cursor = await self.connection.execute(
+            "SELECT version FROM schema_version")
+        row = await cursor.fetchone()
+        return int(row[0]) if row is not None else 0
 
     async def _current_schema_version(self) -> int:
         """Return the stored schema version, creating the row at 0 if absent."""
