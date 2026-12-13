@@ -1947,3 +1947,47 @@ the host IP in all formats) and
 pipeline, `--format all --fail-on low` exit 2, stored identity +
 schema v8 asserted). Full suite, ruff, mypy, coverage and smoke
 results recorded in the PR.
+
+## Audit-5 FIND-02 — actual connected peer IP attribution
+
+Problem: FIND-01 stored `target_ip = validated[0]`, the first
+scope-validated DNS answer. With several validated addresses the
+first may refuse/time out while another answers, so findings could
+be attributed to an address that never served them.
+
+Fix: the actual peer is captured per connection and threaded to
+each finding. HTTP: a `_PeerCapturingConnector` records
+`transport.get_extra_info("peername")` for the connection handed to
+each request (aiohttp releases `response.connection` after a small
+body reaches EOF, so capturing at connect time is the reliable
+point; `force_close` prevents pooled reuse ambiguity). TLS:
+certificate-inspection findings use the writer peername;
+verified-handshake failures carry the specific attempted address
+that presented the rejected certificate (`pinned_connect` tags the
+error); protocol/cipher probe results carry their own `peer_ip`
+(accepted writer peername, rejected attempt address). Dedup keys
+include the peer, so different peers keep separate findings and
+same-peer repeats still dedupe. `scan_host()` stores
+`finding["target_ip"]` verbatim — no `validated[0]`, no IP-literal
+substitution; unknown peer is NULL. Reports: effective IP is the
+stored peer whenever identity is stored (unknown stays unknown:
+HTML `unknown:port (host)`, JSON `ip`/`target_ip` null, SARIF
+`ip`/`targetIp` null); legacy rows without stored identity keep
+the host-IP fallback, byte-identical. No migration needed —
+migration-8 columns are semantically correct and reused; no
+historical backfill. Scope/exclusions, per-hop DNS validation,
+pinning, SNI/cert hostname, timeouts/rate limiting, cancellation,
+credentials and offline default are untouched.
+
+Verification: `tests/test_audit5_find02.py` (IPv4 first-refuses
+HTTP + TLS, IPv6 peer + pinned fallback, timeout fallback,
+probe peer plumbing, redirect to multi-address hostname with
+DB/HTML/JSON/SARIF assertions and dedup, different peers separate
+findings, unknown peer explicit in all formats, single-address
+unchanged, legacy v7 migration) and
+`tests/test_integration_audit5.py` (real CLI loopback pipeline,
+`--format all --fail-on low` exit 2, stored peer asserted).
+Full suite, ruff, mypy, coverage, packaging and smoke results
+recorded in the PR. Known limit: a finding whose producing
+connection's peername is unavailable (injected test sessions,
+transport without peername) records unknown rather than guessing.
