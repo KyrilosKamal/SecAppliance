@@ -100,11 +100,12 @@ python_version = "3.11"
 ignore_missing_imports = true
 files = ["core/versioning.py", "core/enrichment.py", "utils/scope.py"]
 
-# Coverage gate: measured 86% (main.py + core/ + utils/) on 2026-12-12;
-# the CI floor is 84% and ratchets up as coverage rises, never down.
+# Coverage gate: measured 90.09% (main.py + core/ + utils/) on 2026-12-13;
+# the CI floor is 89% (ratcheted from 84%; 90% would leave <0.1pt margin
+# for platform skips) and ratchets up as coverage rises, never down.
 [tool.coverage.run]
 source = ["main", "core", "utils"]
 
 [tool.coverage.report]
-fail_under = 84
+fail_under = 89
 show_missing = true

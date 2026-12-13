@@ -39,7 +39,7 @@ coverage gate).
 python -m ruff check main.py core utils tests
 python -m mypy                                  # gradual scope in pyproject.toml
 python -m py_compile main.py core/*.py utils/*.py tests/*.py
-python -m pytest -q --cov                       # coverage floor 84%
+python -m pytest -q --cov                       # coverage floor 89%
 python docs/smoke_test.py                       # real loopback end-to-end check
 ```
 

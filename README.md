@@ -11,7 +11,7 @@
 
 [![Python Version](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-985%20passing-brightgreen)](#development-and-testing)
+[![Tests](https://img.shields.io/badge/tests-1007%20passing-brightgreen)](#development-and-testing)
 
 SecAppliance is an asynchronous network security scanner designed for authorized vulnerability assessments.
 
@@ -142,15 +142,15 @@ SecAppliance is not on PyPI yet, so install it straight from GitHub.
 the `secappliance` command on your PATH:
 
 ```bash
-pipx install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.3.1
-secappliance --version   # SecAppliance 3.3.1
+pipx install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.3.2
+secappliance --version   # SecAppliance 3.3.2
 ```
 
 Or, inside a virtual environment you manage yourself:
 
 ```bash
-pip install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.3.1
-secappliance --version   # SecAppliance 3.3.1
+pip install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.3.2
+secappliance --version   # SecAppliance 3.3.2
 ```
 
 ### Option B: clone and run from source (for development)
@@ -596,7 +596,7 @@ SecAppliance/
 ├── utils/                       # Logger, network utilities, scope,
 │                                # rate limiting
 │
-├── tests/                       # Offline pytest suite (985 tests)
+├── tests/                       # Offline pytest suite (1007 tests)
 │
 ├── docs/
 │   ├── REVIEW_FIXES.md          # Engineering log
@@ -632,7 +632,7 @@ pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest -q
 ```
 
-The test suite contains 985 tests and runs offline without requiring a live network.
+The test suite contains 1007 tests and runs offline without requiring a live network.
 
 ### Smoke Tests
 
@@ -665,7 +665,16 @@ For development guidelines and verification details, see:
 
 See [CHANGELOG.md](CHANGELOG.md) for the complete release history.
 
-**Latest documented release: 3.3.1**
+**Latest documented release: 3.3.2**
+
+Version 3.3.2 is a patch release (audit 7) fixing scope and
+assessment correctness: redirect DNS-rebinding can no longer escape
+the originally approved address set (FIND-03), IPv4-mapped/6to4
+addresses no longer bypass IPv4 exclusions (FIND-05), the operator
+hostname is preserved as the HTTP Host / TLS SNI / certificate
+identity (FIND-04), every validated TLS backend is assessed
+(FIND-06), and banner-read cancellation closes the socket (FIND-07).
+See [docs/release-notes-v3.3.2.md](docs/release-notes-v3.3.2.md).
 
 Version 3.3.1 is a patch release (audits 4 and 5) fixing endpoint
 attribution: findings from a final redirect endpoint no longer

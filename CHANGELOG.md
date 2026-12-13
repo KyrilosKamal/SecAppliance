@@ -7,6 +7,11 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
 
 ## [Unreleased]
 
+## [3.3.2] - 2026-12-13
+
+Patch release (audit 7): scope and assessment correctness. No new
+features; default scans still make zero external calls.
+
 ### Fixed
 - **Audit-7 FIND-06 — every validated TLS backend assessed.** TLS
   assessment connected to the first answering validated address only,
@@ -36,6 +41,10 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
   unwrapped IPv4 form (and mapped-form exclusions match plain IPv4).
   Teredo is not unwrapped (its embedded fields do not plainly name the
   destination).
+
+### Changed
+- Coverage gate ratcheted 84% -> 89% (measured 90.09%; a 90% floor
+  would leave under 0.1pt margin for platform-specific skips).
 
 ## [3.3.1] - 2026-12-13
 
