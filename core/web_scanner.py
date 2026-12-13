@@ -25,6 +25,8 @@ from core.tls_scanner import (
     is_ip_address,
     STATIC_LIMITATION,
     cipher_findings,
+    peer_ip_from_transport,
+    peer_ip_from_writer,
     pinned_connect,
     protocol_findings,
     scan_ciphers,
@@ -309,6 +311,27 @@ class PinnedResolver(aiohttp.abc.AbstractResolver):
         return None
 
 
+class _PeerCapturingConnector(aiohttp.TCPConnector):
+    """TCPConnector recording each connection's actual peer (FIND-02).
+
+    aiohttp releases ``response.connection`` once a small body reaches
+    EOF, so the peer is captured here, from the transport of the very
+    connection handed to the request, before any response processing.
+    ``force_close`` (set by the caller) means no pooled reuse, so the
+    last captured peer is the hop that produced the response.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.peers: List[Optional[str]] = []
+
+    async def connect(self, req, traces, timeout):
+        connection = await super().connect(req, traces, timeout)
+        self.peers.append(
+            peer_ip_from_transport(getattr(connection, "transport", None)))
+        return connection
+
+
 class WebScanner:
     #: Conventional HTTPS ports: assumed TLS without spending a probe handshake.
     KNOWN_TLS_PORTS = frozenset({443, 8443})
@@ -394,7 +417,7 @@ class WebScanner:
         # (host, port) -> whether that service speaks TLS, so each port is probed once
         self._tls_cache: Dict[Tuple[str, int], bool] = {}
         # Track processed vulnerabilities to avoid duplicates
-        self.processed_vulns: Set[Tuple[str, int, str]] = set()
+        self.processed_vulns: Set[Tuple] = set()
         # One local-capability warning per scanner instance, not per host.
         self._tls_local_warned = False
 
@@ -672,7 +695,8 @@ class WebScanner:
     async def _fetch_headers(self, url: str, ssl_context, original_port: int):
         """GET ``url`` following only scope-approved redirects (SEC-01).
 
-        Returns (headers, final_url). A rejected hop stops at the redirect
+        Returns (headers, final_url, peer_ip): the actual connected
+        peer of the hop that produced the returned headers (FIND-02). A rejected hop stops at the redirect
         response itself — its headers came from the authorized host — and is
         recorded as a scan limitation. Raises SSLCertVerificationError so
         the caller can retry the whole chain without verification, exactly
@@ -694,8 +718,9 @@ class WebScanner:
         pinned = PinnedResolver()
         own_session = isinstance(self.session, aiohttp.ClientSession)
         session = self.session
+        connector = None
         if own_session:
-            connector = aiohttp.TCPConnector(
+            connector = _PeerCapturingConnector(
                 resolver=pinned,
                 family=socket.AF_UNSPEC,
                 use_dns_cache=False,
@@ -708,6 +733,7 @@ class WebScanner:
             visited = {url}
             current_url = url
             headers = {}
+            peer_ip = None
             for _hop in range(self.MAX_REDIRECTS + 1):
                 host = (urlsplit(current_url).hostname or "").lower().rstrip(".")
                 if own_session:
@@ -736,6 +762,14 @@ class WebScanner:
                     headers = response.headers
                     status = response.status
                     location = headers.get("Location")
+                    # FIND-02: actual peer of THIS hop's connection.
+                    peer_ip = None
+                    if connector is not None and connector.peers:
+                        peer_ip = connector.peers[-1]
+                    if peer_ip is None:
+                        connection = getattr(response, "connection", None)
+                        peer_ip = peer_ip_from_transport(
+                            getattr(connection, "transport", None))
                 if status not in (301, 302, 303, 307, 308) or not location:
                     if current_url != url:
                         self._record_limitations([
@@ -743,14 +777,14 @@ class WebScanner:
                             f"to {current_url}; findings are attributed to the "
                             f"final URL."
                         ], log=False)
-                    return headers, current_url
+                    return headers, current_url, peer_ip
                 next_url = urljoin(current_url, location)
                 if next_url in visited:
                     self._record_limitations([
                         f"Redirect loop at {current_url} -> {next_url} was not "
                         f"followed further; headers are from the redirect response."
                     ])
-                    return headers, current_url
+                    return headers, current_url, peer_ip
                 allowed, reason, addresses = await self._redirect_allowed(
                     current_url, next_url, original_port)
                 if not allowed:
@@ -759,7 +793,7 @@ class WebScanner:
                         f"followed ({reason}); headers are from the redirect "
                         f"response of the authorized host."
                     ])
-                    return headers, current_url
+                    return headers, current_url, peer_ip
                 next_parts = urlsplit(next_url)
                 next_host = (next_parts.hostname or "").lower().rstrip(".")
                 pinned.pin(next_host, addresses)
@@ -772,7 +806,7 @@ class WebScanner:
                 f"Redirect chain from {url} exceeded {self.MAX_REDIRECTS} hops "
                 f"and was not followed further."
             ])
-            return headers, current_url
+            return headers, current_url, peer_ip
         finally:
             if own_session:
                 await session.close()
@@ -797,6 +831,7 @@ class WebScanner:
         findings = []
         server_header: Optional[str] = None
         final_url = url
+        peer_ip: Optional[str] = None
 
         ssl_context = None
         if is_https:
@@ -804,16 +839,19 @@ class WebScanner:
 
         try:
             try:
-                headers, final_url = await self._fetch_headers(
-                    url, ssl_context, port)
+                fetched = await self._fetch_headers(url, ssl_context, port)
+                headers, final_url = fetched[0], fetched[1]
+                peer_ip = fetched[2] if len(fetched) > 2 else None
             except ssl.SSLCertVerificationError as cert_err:
                 # Certificate validation failed. Retry without verification so we can
                 # still report the security headers; the certificate issue itself is
                 # reported separately by check_ssl.
                 logger.warning(f"Certificate verification failed for {url} ({cert_err}). Retrying without verification.")
                 insecure_context = self._get_ssl_context(verify=False)
-                headers, final_url = await self._fetch_headers(
+                fetched = await self._fetch_headers(
                     url, insecure_context, port)
+                headers, final_url = fetched[0], fetched[1]
+                peer_ip = fetched[2] if len(fetched) > 2 else None
 
             # Kept alongside the findings: the banner is CIRCL lookup input even
             # when the Server header itself is not a finding.
@@ -884,7 +922,7 @@ class WebScanner:
                     finding_type = "missing_header"
                 # Deduplicate per final endpoint: the same final page
                 # reached directly and via redirect is one finding.
-                dedup_key = (final_host, final_port,
+                dedup_key = (final_host, final_port, peer_ip,
                              f"{finding_type}_{header_name}")
                 if dedup_key not in self.processed_vulns:
                     self.processed_vulns.add(dedup_key)
@@ -913,6 +951,7 @@ class WebScanner:
                         "header": header_name,
                         "host": final_host,
                         "target_host": final_host,
+                        "target_ip": peer_ip,
                         "port": final_port,
                         "original_port": port,
                         "protocol": final_scheme,
@@ -1055,7 +1094,9 @@ class WebScanner:
                 if ssl_obj:
                     der = ssl_obj.getpeercert(binary_form=True)
                     if der:
-                        self._inspect_certificate(findings, host, port, der)
+                        self._inspect_certificate(
+                            findings, host, port, der,
+                            peer_ip=peer_ip_from_writer(writer))
             finally:
                 writer.close()
                 try:
@@ -1090,7 +1131,9 @@ class WebScanner:
             if error_type == "hostname_mismatch" and is_ip_address(host):
                 error_type = None
             if error_type:
-                self._add_ssl_finding(findings, host, port, error_type)
+                self._add_ssl_finding(
+                    findings, host, port, error_type,
+                    peer_ip=getattr(e, "peer_ip", None))
         except Exception:
             # The handshake never completed (refused, timeout, protocol error).
             pass
@@ -1190,7 +1233,7 @@ class WebScanner:
             "those results are not an all-clear. (%s)", ", ".join(unavailable)
         )
 
-    def _inspect_certificate(self, findings: List, host: str, port: int, der: bytes) -> None:
+    def _inspect_certificate(self, findings: List, host: str, port: int, der: bytes, peer_ip: Optional[str] = None) -> None:
         """Report everything the certificate itself proves, via tls_scanner."""
         try:
             facts = analyze_certificate(der, host)
@@ -1200,12 +1243,20 @@ class WebScanner:
 
         for finding in certificate_findings(facts):
             self._add_ssl_finding(
-                findings, host, port, finding["type"], dict(finding["extra"])
+                findings, host, port, finding["type"], dict(finding["extra"]),
+                peer_ip=peer_ip
             )
 
-    def _add_ssl_finding(self, findings: List, host: str, port: int, error_type: str, extra: Dict = None):
-        """Helper to add SSL finding from signatures."""
-        dedup_key = (host, port, error_type)
+    def _add_ssl_finding(self, findings: List, host: str, port: int, error_type: str, extra: Dict = None, peer_ip: Optional[str] = None):
+        """Helper to add SSL finding from signatures.
+
+        ``peer_ip`` is the actual peer of the connection that produced
+        this finding (FIND-02); protocol/cipher findings carry it in
+        ``extra``. Unknown stays None — never substituted.
+        """
+        if peer_ip is None and extra:
+            peer_ip = extra.get("peer_ip")
+        dedup_key = (host, port, peer_ip, error_type)
         if dedup_key in self.processed_vulns:
             return
 
@@ -1278,6 +1329,7 @@ class WebScanner:
             "remediation": sig["remediation"],
             "host": format_target(host, port),
             "target_host": host,
+            "target_ip": peer_ip,
             "port": port,
             "protocol": "https",
             # Certificate metadata parsed from the DER form (None when unknown).
@@ -1442,28 +1494,21 @@ class WebScanner:
                             f"port {finding_port}" not in title.lower():
                         title = f"{title}{port_info}"
 
-                    # FIND-01: preserve the actual endpoint identity.
-                    # Header findings belong to the final endpoint,
-                    # TLS findings to the endpoint assessed; neither
-                    # may inherit the original host row's IP when a
-                    # redirect crossed to a different endpoint. The
-                    # target IP is the endpoint's first scope-validated
-                    # address (the set connections were pinned to);
-                    # an IP-literal target is its own address. With
-                    # no validated set recorded, target_ip stays None
-                    # and reports fall back to the host identity.
+                    # FIND-01/FIND-02: preserve the actual endpoint
+                    # identity. Header findings belong to the final
+                    # endpoint, TLS findings to the endpoint assessed;
+                    # neither may inherit the original host row's IP.
+                    # target_ip is the actual connected peer captured
+                    # from the connection that produced the finding —
+                    # never validated[0] (a validated DNS answer is
+                    # only an approved destination, not proof of
+                    # connection) and never another endpoint's IP.
+                    # Unknown peer stays None (explicit unknown).
                     target_host = (
                         finding.get("target_host")
                         or finding.get("host") or host)
                     target_host = str(target_host).strip().strip("[]")
-                    validated = self._validated_endpoints.get(
-                        self._endpoint_key(target_host, finding_port))
-                    if validated:
-                        target_ip = validated[0]
-                    elif is_ip_address(target_host):
-                        target_ip = target_host
-                    else:
-                        target_ip = None
+                    target_ip = finding.get("target_ip")
                     vuln_rows.append({
                         "title": title,
                         "severity": finding.get("severity", "Info"),

@@ -403,6 +403,41 @@ def _client_context(version=None):
     return context
 
 
+def peer_ip_from_transport(transport):
+    """Actual connected peer IP from a transport, or None (FIND-02).
+
+    The peername of the established connection is the source of truth
+    for endpoint attribution; a validated DNS address is only an
+    approved destination, not proof of connection.
+    """
+    try:
+        peer = transport.get_extra_info("peername") if transport else None
+    except Exception:
+        return None
+    if isinstance(peer, (tuple, list)) and peer:
+        candidate = str(peer[0]).split("%", 1)[0]
+        try:
+            return str(ipaddress.ip_address(candidate))
+        except ValueError:
+            return None
+    return None
+
+
+def peer_ip_from_writer(writer):
+    """Actual connected peer IP from a stream writer, or None."""
+    try:
+        peer = writer.get_extra_info("peername") if writer else None
+    except Exception:
+        return None
+    if isinstance(peer, (tuple, list)) and peer:
+        candidate = str(peer[0]).split("%", 1)[0]
+        try:
+            return str(ipaddress.ip_address(candidate))
+        except ValueError:
+            return None
+    return None
+
+
 async def pinned_connect(host, port, context, addresses, timeout=None):
     """Connect to a pre-validated address, preserving SNI (SEC-04).
 
@@ -443,6 +478,15 @@ async def pinned_connect(host, port, context, addresses, timeout=None):
         except asyncio.CancelledError:
             raise
         except Exception as exc:
+            # FIND-02: this specific validated address is the peer
+            # that produced this error (e.g. presented the rejected
+            # certificate); record it on the error so findings from a
+            # failed verified handshake keep accurate attribution.
+            try:
+                exc.peer_ip = str(ipaddress.ip_address(
+                    str(address).split("%", 1)[0]))
+            except Exception:
+                pass
             last_error = exc
     raise last_error
 
@@ -491,7 +535,8 @@ async def probe_protocol(host, port, protocol, timeout, connect=None, limiter=No
         _reader, writer = await asyncio.wait_for(
             connect(host, port, context), timeout=timeout
         )
-        return {"protocol": protocol, "state": "accepted", "detail": ""}
+        return {"protocol": protocol, "state": "accepted", "detail": "",
+                "peer_ip": peer_ip_from_writer(writer)}
     except Exception as exc:
         verdict = classify_handshake_error(exc)
         state = "rejected" if verdict == "rejected" else "not_testable"
@@ -499,6 +544,7 @@ async def probe_protocol(host, port, protocol, timeout, connect=None, limiter=No
             "protocol": protocol,
             "state": state,
             "detail": f"{verdict}: {type(exc).__name__}: {exc}",
+            "peer_ip": getattr(exc, "peer_ip", None),
         }
     finally:
         if writer is not None:
@@ -606,12 +652,14 @@ async def scan_protocols(host, port, timeout, connect=None, limiter=None, addres
     connect = _effective_connect(connect, addresses, timeout)
 
     baseline_writer = None
+    baseline_peer = None
     try:
         if limiter is not None:
             await limiter.acquire()
         _reader, baseline_writer = await asyncio.wait_for(
             connect(host, port, _client_context()), timeout=timeout
         )
+        baseline_peer = peer_ip_from_writer(baseline_writer)
         baseline_ok = True
     except Exception:
         baseline_ok = False
@@ -630,36 +678,46 @@ async def scan_protocols(host, port, timeout, connect=None, limiter=None, addres
             "details": {
                 protocol: "baseline handshake failed" for protocol in PROTOCOLS
             },
+            "peers": {},
+            "baseline_peer_ip": None,
         }
 
-    results, details = {}, {}
+    results, details, peers = {}, {}, {}
     for protocol in PROTOCOLS:
         if protocol in ("TLSv1.0", "TLSv1.1") and not await _capability_ok(protocol):
             results[protocol] = "not_testable"
             details[protocol] = f"local OpenSSL cannot speak {protocol}"
+            peers[protocol] = None
             continue
         probe = await probe_protocol(
             host, port, protocol, timeout, connect=connect, limiter=limiter
         )
         results[protocol] = probe["state"]
         details[protocol] = probe["detail"]
-    return {"results": results, "baseline_ok": True, "details": details}
+        peers[protocol] = probe.get("peer_ip")
+    return {"results": results, "baseline_ok": True, "details": details,
+            "peers": peers, "baseline_peer_ip": baseline_peer}
 
 
 def protocol_findings(scan_result: dict) -> list:
     """Turn a scan_protocols result into findings (accepted states only)."""
     results = (scan_result or {}).get("results", {}) or {}
+    peers = (scan_result or {}).get("peers", {}) or {}
     findings = []
     if results.get("TLSv1.0") == "accepted":
-        findings.append({"type": "tls_1_0_enabled", "extra": {}})
+        findings.append({"type": "tls_1_0_enabled",
+                         "extra": {"peer_ip": peers.get("TLSv1.0")}})
     if results.get("TLSv1.1") == "accepted":
-        findings.append({"type": "tls_1_1_enabled", "extra": {}})
+        findings.append({"type": "tls_1_1_enabled",
+                         "extra": {"peer_ip": peers.get("TLSv1.1")}})
     if (
         scan_result.get("baseline_ok")
         and results.get("TLSv1.2") == "rejected"
         and results.get("TLSv1.3") == "rejected"
     ):
-        findings.append({"type": "no_modern_tls", "extra": {}})
+        findings.append({"type": "no_modern_tls",
+                         "extra": {"peer_ip": peers.get("TLSv1.2")
+                                   or peers.get("TLSv1.3")}})
     return findings
 
 # ---------------------------------------------------------------------------
@@ -721,6 +779,7 @@ async def probe_cipher_group(host, port, group, timeout, connect=None, limiter=N
         return {
             "group": group, "state": "not_testable", "cipher": None,
             "detail": f"this machine's OpenSSL cannot offer {group} ciphers",
+            "peer_ip": None,
         }
     connect = _effective_connect(connect, addresses, timeout)
     writer = None
@@ -739,10 +798,11 @@ async def probe_cipher_group(host, port, group, timeout, connect=None, limiter=N
             negotiated = None
         if negotiated in local:
             return {"group": group, "state": "accepted", "cipher": negotiated,
-                    "detail": ""}
+                    "detail": "", "peer_ip": peer_ip_from_writer(writer)}
         return {
             "group": group, "state": "not_testable", "cipher": negotiated,
             "detail": "negotiated cipher outside the requested group",
+            "peer_ip": peer_ip_from_writer(writer),
         }
     except Exception as exc:
         verdict = classify_handshake_error(exc)
@@ -750,6 +810,7 @@ async def probe_cipher_group(host, port, group, timeout, connect=None, limiter=N
         return {
             "group": group, "state": state, "cipher": None,
             "detail": f"{verdict}: {type(exc).__name__}: {exc}",
+            "peer_ip": getattr(exc, "peer_ip", None),
         }
     finally:
         if writer is not None:
@@ -778,8 +839,9 @@ async def scan_ciphers(host, port, protocol_result, timeout, connect=None, limit
             "details": {
                 group: "TLS 1.2 was not confirmed on this port" for group in CIPHER_GROUPS
             },
+            "peers": {},
         }
-    out_results, ciphers, details = {}, {}, {}
+    out_results, ciphers, details, peers = {}, {}, {}, {}
     for group in CIPHER_GROUPS:
         probe = await probe_cipher_group(
             host, port, group, timeout, connect=connect, limiter=limiter,
@@ -788,19 +850,23 @@ async def scan_ciphers(host, port, protocol_result, timeout, connect=None, limit
         out_results[group] = probe["state"]
         ciphers[group] = probe["cipher"]
         details[group] = probe["detail"]
-    return {"results": out_results, "ciphers": ciphers, "details": details}
+        peers[group] = probe.get("peer_ip")
+    return {"results": out_results, "ciphers": ciphers, "details": details,
+            "peers": peers}
 
 
 def cipher_findings(scan_result: dict) -> list:
     """Turn a scan_ciphers result into findings (accepted groups only)."""
     results = (scan_result or {}).get("results", {}) or {}
     ciphers = (scan_result or {}).get("ciphers", {}) or {}
+    peers = (scan_result or {}).get("peers", {}) or {}
     findings = []
     for group, (_string, finding_type) in CIPHER_GROUPS.items():
         if results.get(group) == "accepted":
             findings.append({
                 "type": finding_type,
-                "extra": {"group": group, "cipher": ciphers.get(group)},
+                "extra": {"group": group, "cipher": ciphers.get(group),
+                          "peer_ip": peers.get(group)},
             })
     return findings
 
