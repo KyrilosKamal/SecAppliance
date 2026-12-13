@@ -36,7 +36,7 @@ from utils.scope import (
 from utils.rate_limit import make_limiter
 from core.coverage import merge_coverage, scan_status_for_coverage
 from core.web_scanner import WebScanner
-from core.report_generator import HTMLReportGenerator, findings_at_or_above
+from core.report_generator import HTMLReportGenerator, gate_count_at_or_above
 from utils.logger import attach_file_handler, logger
 
 #: Single source of truth for the release version (also printed by --version).
@@ -1037,7 +1037,8 @@ def scan(
             )
             for fmt, report_path in result["paths"].items():
                 console.print(f"[green]{fmt.upper()} report generated: {report_path}[/green]")
-            return result.get("gate_findings", result["findings"])
+            # Gate counts, not a materialized findings list (PERF-02).
+            return result["gate_counts"]
 
         except (asyncio.CancelledError, KeyboardInterrupt):
             # Cancellation is not a failure and never a completion:
@@ -1061,7 +1062,7 @@ def scan(
     # --fail-on gate met or a CLI usage (argument-parser) error,
     # 130 cancelled.
     try:
-        findings = asyncio.run(run_scan())
+        gate_counts = asyncio.run(run_scan())
     except (KeyboardInterrupt, asyncio.CancelledError):
         console.print(
             "\n[yellow]Scan cancelled by user. The scan is recorded "
@@ -1087,10 +1088,10 @@ def scan(
     # with CLI usage errors from the argument parser (documented
     # collision, kept for compatibility).
     if fail_on_severity:
-        matched = findings_at_or_above(findings or [], fail_on_severity)
+        matched = gate_count_at_or_above(gate_counts or {}, fail_on_severity)
         if matched:
             console.print(
-                f"[red]{len(matched)} finding(s) at or above "
+                f"[red]{matched} finding(s) at or above "
                 f"{fail_on_severity} (--fail-on {fail_on_severity.lower()})[/red]"
             )
             sys.exit(2)

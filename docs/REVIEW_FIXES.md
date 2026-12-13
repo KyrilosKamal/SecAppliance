@@ -1744,3 +1744,91 @@ unchanged.
   mypy clean, real CLI loopback smoke (`127.0.0.1 -p 9 -w 9
   --format all`, temp data dir) exit 0, status `completed`,
   HTML/JSON/SARIF written.
+
+## Audit-3 Phase K — report streaming (branch `fix/audit3-phase-k-report-streaming`)
+
+Tests first: `tests/test_audit_phase_k.py` (8 tests) plus
+`tests/test_integration_phase_k.py` (1 end-to-end CLI test). The new
+tests failed before the fix (no streaming API/gate counts/atomic
+stream writer). No live network: synthetic databases in the pytest
+workdir, loopback server only. Two old-behaviour tests updated, none
+weakened: Phase B CVE-01 gate assertions and the Phase H
+`--fail-on` fake now use per-severity gate counts, asserting the same
+gate outcome. (Audit-3 PERF-02 is the report-materialization
+residual deferred since PERF-01; unrelated to the earlier workload
+preflight PERF-02 note above.)
+
+- **PERF-02** (`core/report_generator.py`, `core/database.py`,
+  `utils/fs_permissions.py`, `main.py`): problem — report generation
+  `fetchall()`-materialized hosts/vulnerabilities/connections/ports/
+  online CVEs, built duplicate in-memory collections (flat + grouped
+  vulnerabilities, findings + gate copy, JSON/SARIF structures) and
+  whole-report strings, so peak memory scaled with inventory size
+  (measured ~932 MB of traced allocations for a synthetic
+  5,000-host / 50,000-finding scan). Fix — for a file-backed
+  database, `generate_reports` commits the async connection, then
+  streams in a worker thread (`asyncio.to_thread`, cancellation sets
+  an event the worker checks between pages/chunks) over a second
+  read-only SQLite connection (precedent: migration-backup
+  verification). Retrieval is paginated (`fetchmany`,
+  `REPORT_PAGE_SIZE = 500`; the legacy getters and the
+  `DatabaseManager` bulk getters paginate too, and no report query
+  uses `fetchall`). One aggregate pass streams findings once for
+  totals, severity/exposure breakdowns, Risk Index inputs,
+  recommendation grouping, SARIF rules and gate counts; each format
+  then re-streams its rows from the database (the database is the
+  spool, so formats cannot disagree): JSON/SARIF via an incremental
+  encoder byte-identical to `json.dumps(..., indent=2)`, HTML via
+  Jinja `generate()` over lazy paginated iterables whose
+  bool/length come from the aggregate pass (grouped technical
+  findings stream per host in legacy first-appearance order).
+  Output is written with the new `atomic_write_stream` (chunked
+  temp file, fsync, `0600`, `os.replace`; a mid-stream failure or
+  cancellation removes the temp file and keeps any previous report).
+  `generate_reports` returns `findings_count` + per-severity
+  `gate_counts` instead of findings lists; `main.py` drives
+  `--fail-on` from `gate_count_at_or_above`. Formats are validated
+  before any file is written (previously an unknown format after a
+  valid one left the earlier report behind). The materializing
+  `_prepare_template_data`/`build_json_report`/`build_sarif_report`
+  path remains for in-memory/fake databases and as the equivalence
+  reference; both paths share every per-finding builder and scalar
+  computation. Ordering is preserved exactly, with primary-key
+  tiebreakers where the legacy `ORDER BY` left ties unspecified
+  (hosts, vulnerabilities, ports, online CVEs, derived ports,
+  connections); exposure dedup/order is reproduced in SQL
+  (`GROUP BY ip, port ORDER BY port, MIN(id)`), and the JSON host
+  inventory still nests ports by IP (duplicate-IP rows included),
+  one page of hosts at a time. Online/derived/connection retrieval
+  failures keep the legacy never-fails-the-report contract, with
+  partial-pass counts/rules rolled back rather than half-reported.
+- Equivalence: regression tests byte-compare streamed HTML/JSON/
+  SARIF against the materializing builders/template on a rich
+  fixture (every section: exposure/CVE/web/online-gate/product-only,
+  duplicate-IP host, connections, derived ports, partial status,
+  unavailable enrichment) and an empty scan, modulo the generation
+  timestamp; a one-off pre/post-change comparison on the same
+  fixture database produced identical SHA-256 hashes for all three
+  formats. Query instrumentation (recording connection, page size
+  forced to 2) asserts no `fetchall` and bounded `fetchmany` pages
+  with byte-identical output.
+- Large inventory: synthetic 5,000 hosts / 50,000 findings, all
+  formats (~200 MB output: HTML ~129 MB, JSON ~26 MB, SARIF
+  ~47 MB) generated in a subprocess in ~7 s with ~62 MB peak process
+  RSS (asserted < 256 MB); a tracemalloc run of the same fixture
+  peaked at ~9 MB of traced allocations versus ~932 MB on the
+  materializing path. Residual, documented in `docs/TODO.md`:
+  recommendation grouping state (distinct targets per title) and
+  SARIF rules scale with distinct finding titles/targets, the host
+  inventory holds one page of hosts (plus that page's ports), and
+  the materializing path remains for non-file databases.
+- Integration (`tests/test_integration_phase_k.py`): real CLI over
+  loopback HTTP, `--format all --fail-on low` exits 2 via gate
+  counts; reports complete, `0600`, no temp leftovers, totals/Risk
+  Index/enrichment status agree across formats.
+- Verification: full suite 970 passed (961 + 9 new), ruff clean,
+  bare mypy clean, `py_compile` clean, real CLI loopback smoke
+  (`127.0.0.1 -p 9 -w 9 --format all`, temp data dir) exit 0,
+  status `completed`, HTML/JSON/SARIF written `0600`. A mutation
+  check (streamed-JSON separator broken in a scratch copy) failed
+  the byte-equivalence test as required, then was reverted.

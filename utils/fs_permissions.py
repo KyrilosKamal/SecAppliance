@@ -68,14 +68,18 @@ def ensure_private_file(path) -> bool:
     return _ensure_mode(Path(path), _FILE_MODE, "file")
 
 
-def atomic_write_text(path, content: str) -> Path:
-    """Write ``content`` to ``path`` atomically, owner-only on POSIX.
+def atomic_write_stream(path, chunks) -> Path:
+    """Write text ``chunks`` to ``path`` atomically, owner-only on POSIX.
 
-    The text goes to a temporary file in the same directory, is
-    flushed/fsynced and chmodded 0600, and only then moved over the
-    final name with ``os.replace``. A failure at any point removes the
-    temporary file and leaves either no final file or the previous
-    complete one — never a truncated report that looks finished.
+    Streaming form of :func:`atomic_write_text` (PERF-02): the chunks
+    are written to a temporary file in the same directory as they are
+    produced, so a large report never exists as one in-memory string.
+    The temporary file is flushed/fsynced and chmodded 0600, and only
+    then moved over the final name with ``os.replace``. A failure at
+    any point — including the chunk producer raising mid-stream —
+    removes the temporary file and leaves either no final file or the
+    previous complete one, never a truncated report that looks
+    finished.
     """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -86,7 +90,8 @@ def atomic_write_text(path, content: str) -> Path:
     temporary = Path(handle.name)
     try:
         with handle:
-            handle.write(content)
+            for chunk in chunks:
+                handle.write(chunk)
             handle.flush()
             os.fsync(handle.fileno())
         ensure_private_file(temporary)
@@ -98,3 +103,11 @@ def atomic_write_text(path, content: str) -> Path:
             pass
         raise
     return target
+
+
+def atomic_write_text(path, content: str) -> Path:
+    """Write ``content`` to ``path`` atomically, owner-only on POSIX.
+
+    See :func:`atomic_write_stream` for the atomicity contract.
+    """
+    return atomic_write_stream(path, (content,))

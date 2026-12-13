@@ -33,6 +33,36 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
     probed twice); a final endpoint outside the scope/web ports is
     recorded as a not-tested limitation, as in the WEB-01
     http -> https branch.
+- **Audit-3 Phase K — report streaming** (external audit, verified
+  in code; audit-3 PERF-02, the report-materialization residual
+  deferred since PERF-01):
+  - PERF-02: report generation no longer materializes complete
+    datasets. For a file-backed database, `generate_reports` streams
+    in a worker thread over a read-only connection: paginated
+    (`fetchmany`) retrieval, one aggregate pass for totals/Risk
+    Index/recommendations/SARIF rules/gate counts, then per-format
+    re-streaming — incremental JSON and SARIF encoding and chunked
+    HTML rendering (Jinja `generate()` over lazy paginated
+    iterables) — written atomically in chunks (`0600`, temp file +
+    `os.replace`, as before). Peak memory tracks page size plus
+    per-distinct-title grouping state, not inventory size: a
+    synthetic 5,000-host / 50,000-finding scan generates all three
+    reports (~200 MB of output) with ~62 MB peak process RSS,
+    versus ~932 MB of traced allocations on the materializing path.
+  - Report content, schema and ordering are unchanged: streamed
+    HTML/JSON/SARIF are byte-identical to the previous builders on
+    the same database, modulo the generation timestamp (pinned by
+    regression tests; primary-key tiebreakers now make previously
+    unspecified tie order deterministic). Risk Index, coverage,
+    limitations, enrichment status and `gate_findings` are identical.
+  - `generate_reports` now returns `findings_count` and per-severity
+    `gate_counts` instead of materialized findings lists
+    (`gate_count_at_or_above` drives `--fail-on`); report formats are
+    validated before any file is written. The materializing builders
+    remain as the compatibility/reference path for in-memory or fake
+    databases. Residual: grouping state (recommendation targets,
+    SARIF rules) scales with distinct finding titles/targets, and
+    the HTML/JSON host inventory holds one page of hosts at a time.
 
 ## [3.2.0] - 2026-12-13
 
