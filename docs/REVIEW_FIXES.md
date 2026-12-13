@@ -1832,3 +1832,53 @@ preflight PERF-02 note above.)
   status `completed`, HTML/JSON/SARIF written `0600`. A mutation
   check (streamed-JSON separator broken in a scratch copy) failed
   the byte-equivalence test as required, then was reverted.
+
+## Audit-3 Phase L — sample report + screenshot regen (branch `chore/audit3-phase-l-sample-regen`)
+
+Tests first: `tests/test_integration_phase_l.py` (2 tests). The
+committed-sample guard failed before the regeneration (the sample
+still showed the pre-rename "Risk Score: 25/100" and no Risk Index
+wording); the pipeline test exercises the same generation path the
+sample came from. No live network: loopback fixture services only.
+
+- Problem: `docs/sample-report.html` and
+  `docs/report-screenshot.png` predated the Risk Index rename
+  (Phase G) and later report wording/scope rows, so the public
+  sample did not match the current report. The old screenshot also
+  showed a different operator than the sample HTML.
+- Fix: regenerated both from a real loopback fixture scan with the
+  current code — expired self-signed TLS service (18443), plain
+  HTTP service (18080) and SSH banner `SSH-2.0-OpenSSH_7.2p2`
+  (10022) on 127.0.0.1, `--offline --format all`, operator
+  `sample`, temporary data directory. Every finding (expired +
+  self-signed certificate, missing security headers, Server
+  disclosure, CVE-2016-6210 from the offline signatures) is
+  produced by the scanner against those local services; no
+  external or fabricated data is presented. The sample shows
+  "Risk Index (heuristic): 63/100", 14 findings, scan limitations
+  and the offline-mode note, and contains no hostname, username or
+  local paths (asserted before writing). The screenshot
+  (1280×1500) was rendered headlessly from the regenerated sample
+  HTML with WebKitGTK under Xvfb (the VM's Chromium build requires
+  Hatch WebGL policy and cannot run standalone); the website image
+  height was updated to match. README/website captions now describe
+  the fixture accurately.
+- Docs sync: `docs/TODO.md` records Audit-3 Phases I/K/L as done
+  and drops the sample/screenshot regeneration item; the PERF-02
+  residual stays (recommendation grouping/SARIF rules scale with
+  distinct finding titles/targets, materializing builder path for
+  in-memory/fake databases), as do the other deferred items (UDP,
+  OS fingerprinting, offline DB expansion beyond 7 signatures,
+  service probes, PyPI, DAST — the last now stated explicitly).
+  CHANGELOG Unreleased gained the Phase L entry.
+- Integration (`tests/test_integration_phase_l.py`): real CLI over
+  loopback HTTP + SSH-banner fixture services, `--format all
+  --fail-on low` exits 2; HTML/JSON/SARIF agree on totals/Risk
+  Index/gate set, CVE-2016-6210 present, current wording asserted;
+  plus the committed-sample guard (Risk Index wording, no
+  "Risk Score:", loopback target, sample operator, no local paths,
+  screenshot is a real PNG).
+- Verification: full suite 972 passed (970 + 2 new), ruff clean,
+  bare mypy clean, real CLI loopback smoke (`127.0.0.1 -p 9 -w 9
+  --offline --format all`, temp data dir) generated
+  HTML/JSON/SARIF `0600` with Risk Index wording.
