@@ -1882,3 +1882,23 @@ sample came from. No live network: loopback fixture services only.
   bare mypy clean, real CLI loopback smoke (`127.0.0.1 -p 9 -w 9
   --offline --format all`, temp data dir) generated
   HTML/JSON/SARIF `0600` with Risk Index wording.
+
+## v3.3.0 release prep (branch `release/v3.3.0`)
+
+Version 3.3.0 in `main.__version__` only (single-sourced; packaging
+reads it dynamically). CHANGELOG Unreleased entries (Phases I, K, L)
+moved under `[3.3.0] - 2026-12-13`; README/website version and test
+count synced everywhere they appear (972); SECURITY.md supported
+versions now 3.3.x (doc-assertion test updated to match, not
+weakened); `docs/release-notes-v3.3.0.md` added, modelled on the
+v3.2.0 notes — SEC-04 TLS pinning, WEB-04 final-endpoint TLS,
+PERF-02 streaming with the measured memory numbers (5,000 hosts /
+50,000 findings, ~62 MB peak process RSS vs ~932 MB traced
+allocations materializing), sample regeneration, compatibility
+(`generate_reports` internal return-shape change, no report schema
+change — byte-identical output), honest limitations (grouping
+state, 7 offline signatures, static-only web coverage/DAST, no
+PyPI). Verification: full suite 972 passed, ruff clean, bare mypy
+clean, `--version` prints `SecAppliance 3.3.0`, real CLI loopback
+smoke (`127.0.0.1 -p 9 -w 9 --offline --format all`, temp data
+dir) generated HTML/JSON/SARIF.

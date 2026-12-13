@@ -10,8 +10,8 @@
   `docs/REVIEW_FIXES.md` and `CHANGELOG.md`.
 - **Audit-3 Phases I, K, L** (TLS pinning + final-endpoint
   assessment, report streaming, sample report/screenshot
-  regeneration): done; see `docs/REVIEW_FIXES.md` and
-  `CHANGELOG.md`.
+  regeneration): done; ship in v3.3.0. See `docs/REVIEW_FIXES.md`
+  and `CHANGELOG.md`.
 
 ## Deferred items
 

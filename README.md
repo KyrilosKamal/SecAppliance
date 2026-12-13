@@ -6,7 +6,7 @@
 
 [![Python Version](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-947%20passing-brightgreen)](#development-and-testing)
+[![Tests](https://img.shields.io/badge/tests-972%20passing-brightgreen)](#development-and-testing)
 
 SecAppliance is an asynchronous network security scanner designed for authorized vulnerability assessments.
 
@@ -133,15 +133,15 @@ SecAppliance is not on PyPI yet, so install it straight from GitHub.
 the `secappliance` command on your PATH:
 
 ```bash
-pipx install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.2.0
-secappliance --version   # SecAppliance 3.2.0
+pipx install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.3.0
+secappliance --version   # SecAppliance 3.3.0
 ```
 
 Or, inside a virtual environment you manage yourself:
 
 ```bash
-pip install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.2.0
-secappliance --version   # SecAppliance 3.2.0
+pip install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.3.0
+secappliance --version   # SecAppliance 3.3.0
 ```
 
 ### Option B: clone and run from source (for development)
@@ -587,7 +587,7 @@ SecAppliance/
 ├── utils/                       # Logger, network utilities, scope,
 │                                # rate limiting
 │
-├── tests/                       # Offline pytest suite (947 tests)
+├── tests/                       # Offline pytest suite (972 tests)
 │
 ├── docs/
 │   ├── REVIEW_FIXES.md          # Engineering log
@@ -623,7 +623,7 @@ pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest -q
 ```
 
-The test suite contains 947 tests and runs offline without requiring a live network.
+The test suite contains 972 tests and runs offline without requiring a live network.
 
 ### Smoke Tests
 
@@ -656,9 +656,9 @@ For development guidelines and verification details, see:
 
 See [CHANGELOG.md](CHANGELOG.md) for the complete release history.
 
-**Latest documented release: 3.2.0**
+**Latest documented release: 3.3.0**
 
-Version 3.2.0 is the audit-2 security and reliability release (Phases E–H). Highlights: redirect and initial-target connections are pinned to scope-validated addresses with the URL hostname preserved for the Host header and TLS SNI; **credentialed collection is fail-closed for every host, single-host scans included** — credentials are sent only when the auth port was scanned and found open, otherwise collection records `no_service` (scanned, closed) or the new `not_scanned` (never scanned) and nothing is sent; the SSH key passphrase is separate from the login password, with no password-auth fallback; a failed or unverifiable pre-migration database backup aborts the migration; CVE/CPE matching handles pre-releases and proper CPE 2.3 parsing, CSP/HSTS/Referrer-Policy evaluation follows the effective policy, and self-signed is reported only when the signature verifies with the certificate's own key; cancelling a scan records status `cancelled` with the coverage gathered so far, generates no report, and exits **130**; forward DNS is bounded by `--dns-timeout`; reports and caches are written atomically with owner-only permissions on POSIX; the gauge is presented as the **Risk Index (heuristic)** (JSON keeps `risk_score` and adds the `risk_index` alias); the workload estimate includes TLS fan-out, redirect hops, credentialed collection and enrichment, so the `--force` gate trips earlier for web/TLS-heavy scans; and the Windows data directory is no longer doubled (`%LOCALAPPDATA%\SecAppliance`), with data in the legacy doubled directory copied over once on first run and never deleted. CI now covers Python 3.11–3.13 and builds/installs the wheel in a packaging job. Online CVE lookup remains opt-in (`--online`, since 3.0.0); a default scan makes zero external calls. See [docs/release-notes-v3.2.0.md](docs/release-notes-v3.2.0.md).
+Version 3.3.0 is the audit-3 release (Phases I, K, L). Highlights: **TLS probes are pinned to scope-validated addresses** (SEC-04) — certificate inspection, the verified handshake and the protocol/cipher probes previously connected to the hostname and let system DNS answer again at connect time; the validated address set is now preserved per endpoint and every TLS connection is pinned to it with the hostname preserved as SNI/certificate hostname, failing closed (not tested) when no validated set is available; an **https → https redirect now assesses the final TLS endpoint** as well as the original (WEB-04), with findings attributed to the final host and the original URL as context, or a not-tested limitation when the final endpoint is outside the authorized scope/web ports; **report generation streams** (PERF-02) — paginated retrieval, one aggregate pass, then per-format re-streaming (incremental JSON/SARIF, chunked HTML) written atomically in chunks, so a synthetic 5,000-host / 50,000-finding scan generates all three reports (~200 MB of output) with ~62 MB peak process RSS versus ~932 MB of traced allocations on the previous materializing path, with byte-identical output on the same database modulo the generation timestamp; and the **sample report and screenshot were regenerated** from a current loopback fixture scan showing the Risk Index (heuristic) wording. Online CVE lookup remains opt-in (`--online`, since 3.0.0); a default scan makes zero external calls. See [docs/release-notes-v3.3.0.md](docs/release-notes-v3.3.0.md).
 
 ---
 
