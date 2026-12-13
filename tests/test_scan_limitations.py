@@ -335,7 +335,7 @@ def _cli(monkeypatch, workdir, extra=()):
     platform_dir = workdir / "platform"
     platform_dir.mkdir(exist_ok=True)
     monkeypatch.setenv("SECAPPLIANCE_DATA_DIR", str(env_dir))
-    monkeypatch.setattr(platformdirs, "user_data_dir", lambda name: str(platform_dir))
+    monkeypatch.setattr(platformdirs, "user_data_dir", lambda name, **kwargs: str(platform_dir))
     result, _ = _invoke(
         ["-t", "127.0.0.1", "-p", "80", "--offline", "-o", str(workdir / "reports"), *extra],
         monkeypatch,
