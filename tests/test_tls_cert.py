@@ -280,24 +280,27 @@ def test_hostname_target_reports_mismatch(workdir):
     assert "SSL Hostname Mismatch" in {f["detail"] for f in findings}
 
 
-def test_hostname_mismatch_with_patched_connect(workdir, monkeypatch):
-    """A name that does not resolve, routed to the loopback server by a patch."""
+def test_hostname_mismatch_with_patched_connect(workdir):
+    """A name routed to the loopback server by the validated resolver.
+
+    SEC-04: TLS probes connect only to validated addresses, so the
+    name is resolved through the scanner's resolver seam (pinned to
+    127.0.0.1, SNI preserved) instead of patching the transport.
+    """
     key = _key()
     cert = _cert(key, cn="different.example.test",
                  sans=("different.example.test",), days_after=30)
     cert_path, key_path = _write_pair(workdir, "patched", cert, key)
 
+    async def resolver(hostname):
+        return ["127.0.0.1"]
+
     async def scenario():
         server, port = await _serve_tls(cert_path, key_path)
-        real_open = asyncio.open_connection
-
-        async def fake_open(host, connect_port, **kwargs):
-            # The scanned host never resolves; always reach the loopback server.
-            return await real_open("127.0.0.1", port, **kwargs)
-
-        monkeypatch.setattr(asyncio, "open_connection", fake_open)
         try:
-            by_name = await WebScanner(None).check_ssl("other.example.test", port)
+            by_name = await WebScanner(
+                None, resolver=resolver).check_ssl(
+                    "other.example.test", port)
             by_ip = await WebScanner(None).check_ssl("127.0.0.1", port)
             return by_name, by_ip
         finally:
