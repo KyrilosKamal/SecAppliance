@@ -464,9 +464,19 @@ def _scan_host_fake_final(workdir, *, ports, final_url, is_tls=True,
             calls = []
 
             async def fake_fetch(url, ssl_context, original_port):
-                if callable(final_url):
-                    return {}, final_url(url)
-                return {}, final_url
+                final = final_url(url) if callable(final_url) else final_url
+                # Simulate the redirect approval preserving the final
+                # endpoint's validated addresses (SEC-04/FIND-03): in
+                # production _fetch_headers does this per hop.
+                from urllib.parse import urlsplit as _split
+                parts = _split(final)
+                if parts.hostname:
+                    scanner._preserve_validated(
+                        parts.hostname,
+                        parts.port or (443 if parts.scheme == "https"
+                                       else 80),
+                        ["10.0.0.1"])
+                return {}, final
 
             async def fake_check_ssl(host, port):
                 calls.append((host, port))
