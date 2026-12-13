@@ -1601,3 +1601,64 @@ note wording follows the Risk Index rename. Full suite: 930 passed
   full ports, force, DNS timeout and pinned loopback addresses;
   reports are complete, `0600`, with no temp leftovers; Risk Index
   alias/note and disabled enrichment status agree across formats.
+
+## Audit-2 Phase H — packaging (branch `fix/audit2-phase-h-packaging`)
+
+Tests first: `tests/test_audit_phase_h.py` (16 tests) plus
+`tests/test_integration_phase_h.py` (1 end-to-end CLI test). No live
+network in tests: platformdirs is mocked with a Windows-style
+appauthor-aware fake, scanners/DB are fakes, loopback server only.
+Old-behaviour tests updated, none weakened: six `platformdirs`
+monkeypatches now accept the `appauthor` keyword
+(`lambda name, **kwargs:`). Full suite: 947 tests (930 + 17 new).
+
+- **CI matrix + packaging job** (`.github/workflows/ci.yml`): Ubuntu
+  gains Python 3.12 (matrix now Ubuntu 3.11/3.12/3.13, Windows 3.13,
+  macOS 3.13), so the README's Python claim is backed exactly; the
+  README Verification section states the matrix verbatim. New
+  `packaging` job (Ubuntu, 3.13): `pip install build` in the job only
+  (not a runtime/dev dependency), `python -m build`, a contents check
+  (wheel carries `main.py`, both signature JSONs and the report
+  templates; sdist carries `main.py` + signatures), then the wheel is
+  installed into a clean venv under `mktemp -d` — outside the repo —
+  and the installed `secappliance` runs `--version`, `--help` and a
+  loopback scan (`127.0.0.1 -p 9 -w 9 --format all`, temp
+  `SECAPPLIANCE_DATA_DIR`) from a temp cwd with HTML/JSON/SARIF
+  asserted. YAML validated by parsing; the whole job was also
+  simulated locally in `/tmp` (build 1.6.1, Python 3.12): wheel +
+  sdist built, contents OK, clean-venv install, `--version` printed
+  `SecAppliance 3.1.1`, loopback scan exit 0 with all three reports.
+  No dist artifacts committed.
+- **DOC-01** (`main.py`): `platformdirs.user_data_dir("SecAppliance",
+  appauthor=False)` — single `%LOCALAPPDATA%\SecAppliance` on Windows,
+  a no-op on Linux/macOS where appauthor is ignored (legacy path then
+  equals the new one and nothing migrates). `_migrate_legacy_data_dir`
+  copies (merge, never overwrite, snapshot walk because the legacy
+  dir sits inside the new one) when only the legacy doubled directory
+  holds data, logs the migration, and never deletes the old
+  directory; both-hold-data prefers the new directory and warns the
+  legacy one is left in place; a failed copy falls back to the legacy
+  directory (retried next run) so the database stays reachable. The
+  chosen directory is cached per process keyed by the (new, legacy)
+  pair so log-path and DB-path calls always agree. The
+  `SECAPPLIANCE_DATA_DIR` override is untouched: platformdirs is not
+  consulted, no migration runs, unusable values still fail closed.
+  README (data-directory + platform-limitations sections), SECURITY.md
+  and the `get_app_data_dir` docstring now agree on the single path;
+  the doubled-directory item is removed from `docs/TODO.md`.
+- **API-01** (`main.py`, README "Exit Codes"): 0 success, 1 runtime or
+  SecAppliance validation error, 2 `--fail-on` gate met or CLI usage
+  (argument-parser) error — collision documented explicitly and kept
+  for compatibility — 130 cancelled. Runtime failures previously
+  propagated as an unhandled traceback; `asyncio.run(run_scan())` is
+  now wrapped so any failure (including DB connect, which sat outside
+  the inner try, and output-directory creation) prints one clean
+  `Error: …` line and exits 1, with the traceback logged only under
+  `--verbose`. Each documented code is pinned by a test (success,
+  runtime with/without `--verbose`, gate, three parser usage errors,
+  cancellation; Phase G's cancelled-status tests also stand).
+- Integration (`tests/test_integration_phase_h.py`): real CLI over
+  loopback with a mocked Windows-style platform dir — legacy marker
+  file migrated into the single directory, old directory untouched,
+  DB/log created in the single directory, HTML/JSON/SARIF written,
+  `--fail-on low` exits 2.
