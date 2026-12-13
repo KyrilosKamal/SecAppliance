@@ -172,7 +172,9 @@ def test_network_scanner_acquires_per_port_and_per_collector(monkeypatch, workdi
         db = await open_db(workdir / "rate.db")
         try:
             scan_id = await db.create_scan("10.0.0.0/24", cve_mode="offline")
-            await db.add_host_with_ports(scan_id, "10.0.0.1", True, "h", [])
+            await db.add_host_with_ports(
+                scan_id, "10.0.0.1", True, "h",
+                [{"port_number": 22, "protocol": "tcp"}])
             limiter = CountingLimiter()
             scanner = ns.NetworkScanner(db, offline=True, rate_limiter=limiter,
                                         discovery=False)
@@ -199,7 +201,9 @@ def test_network_scanner_acquires_per_port_and_per_collector(monkeypatch, workdi
                     return []
 
             monkeypatch.setattr(remote_module, "RemoteCollector", _FakeCollector)
-            scanner.auth_port_guard = False
+            # SEC-02: collection is fail-closed; the auth port must have
+            # been scanned and found open (seeded above) to proceed.
+            scanner.scanned_ports = {22}
             await scanner.collect_and_store_active_connections(
                 scan_id, "10.0.0.1",
                 {"username": "u", "password": "p", "auth_type": "ssh"},

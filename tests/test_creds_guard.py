@@ -154,7 +154,10 @@ def test_only_hosts_with_the_auth_port_open_are_contacted(fake_collector, workdi
     assert statuses[ids["10.0.0.2"]] == "no_service"
 
 
-def test_unscanned_auth_port_is_attempted_for_every_host(fake_collector, workdir):
+def test_unscanned_auth_port_is_not_attempted_for_any_host(fake_collector, workdir):
+    # SEC-02 (audit-2 Phase E): fail-closed. This test previously asserted
+    # the old behaviour — credentials attempted when the auth port was
+    # never scanned — which is exactly the insecure case now removed.
     statuses, ids = _run_collects(
         workdir, "unscanned.db",
         hosts=[("10.0.0.1", []), ("10.0.0.2", [])],
@@ -162,9 +165,9 @@ def test_unscanned_auth_port_is_attempted_for_every_host(fake_collector, workdir
         creds=SSH_CREDS,
     )
 
-    assert len(fake_collector.instances) == 2
-    assert statuses[ids["10.0.0.1"]] == "success"
-    assert statuses[ids["10.0.0.2"]] == "success"
+    assert len(fake_collector.instances) == 0
+    assert statuses[ids["10.0.0.1"]] == "not_scanned"
+    assert statuses[ids["10.0.0.2"]] == "not_scanned"
 
 
 def test_winrm_defaults_to_5986(fake_collector, workdir):

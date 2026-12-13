@@ -219,7 +219,9 @@ def test_ssh_key_auth_passes_key_filename(fake_ssh):
         "10.0.0.5", "admin", None, auth_type="ssh", key_file="/keys/id_ed25519")
     kwargs = fake_ssh.instances[0].connect_kwargs
     assert kwargs["key_filename"] == "/keys/id_ed25519"
-    assert not kwargs.get("password")
+    # SEC-03: password is not passed at all in key mode (no fallback).
+    assert "password" not in kwargs
+    assert kwargs.get("passphrase") is None
 
 
 def test_ssh_password_auth_unchanged(fake_ssh):
