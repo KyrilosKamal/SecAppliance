@@ -7,6 +7,39 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
 
 ## [Unreleased]
 
+### Fixed
+- **Audit-2 Phase E — security hardening** (external audit, verified in code):
+  - SEC-01: redirect destinations are always resolved and
+    exclusion-checked — same-host and authorized-hostname hops no longer
+    bypass resolution. Any excluded address in the answer (mixed
+    A/AAAA included) rejects the hop. Each hop's connection is pinned
+    to the validated addresses via a per-fetch aiohttp resolver
+    (`PinnedResolver`, no DNS cache, no connection reuse), with the URL
+    hostname preserved for the Host header and TLS SNI; an unvalidated
+    hostname fails closed instead of using system DNS. The initial web
+    target is validated and pinned the same way.
+  - SEC-02: credentialed collection is fail-closed for every host,
+    single-host scans included. Credentials are sent only when the auth
+    port was scanned and found open; scanned-but-closed records
+    `no_service`, never-scanned records the new `not_scanned` status
+    (DB, JSON `collection_status`, HTML, limitations). Previously an
+    unscanned auth port — and any single-host scan — attempted
+    collection anyway. `--creds-all-hosts` is now enforced against the
+    final resolved/pinned host set in both the CLI and the scanner, so
+    a hostname resolving to more than one address requires the opt-in.
+  - SEC-03: the SSH key passphrase is a separate credential field from
+    the login password. Key mode passes `passphrase=` to paramiko and
+    does not pass `password` at all, so there is no password-auth
+    fallback with the passphrase; both secrets are scrubbed from logs
+    and error details.
+  - DB-01: a failed or unverifiable pre-migration database backup now
+    aborts the migration (previously it logged a warning and migrated
+    anyway). The backup is taken before any DDL, written to a temporary
+    sibling, verified (exists, non-empty, SQLite header, `quick_check`),
+    and only then moved into place; an existing backup is verified and
+    never overwritten, and a corrupt one aborts instead of being
+    trusted. Fresh databases are unaffected.
+
 ## [3.1.1] - 2026-12-13
 
 ### Fixed
