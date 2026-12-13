@@ -2054,3 +2054,33 @@ notes. Coverage gate ratcheted 84% -> 89% (measured 90.09%; a
 90% floor leaves under 0.1pt margin for platform skips).
 Verification: full suite, ruff, bare mypy, `--version`, and real
 CLI loopback smoke results recorded in the PR.
+
+## Audit-8 NEW-02/NEW-03 + v3.3.3 release prep (branch `fix/audit8-new02-03-v3.3.3`)
+
+NEW-02: `normalize_network()` unwrapped only IPv4-mapped
+networks, so `is_internal_target()`/`count_hosts()` classified
+6to4 targets/exclusions inconsistently with the address-level
+unwrapping from FIND-05. 6to4 networks (prefix >= /16) now
+normalize to the embedded IPv4 network; `count_hosts()` keeps
+expanding a 6to4 target in IPv6 space (no workload undercount)
+and translates IPv4 exclusions into the 6to4/mapped intervals
+mirroring `is_excluded()`. Teredo still not unwrapped.
+NEW-03: `_check_ssl_pinned` set `inspected=True` on DER bytes
+before parsing; a parser `ValueError` then lost the not-tested
+limitation, and the connect-failure limitation overstated
+protocol/cipher as not assessed. `_inspect_certificate()` now
+returns success/failure, inspected only on successful
+analysis, with separate precise limitations for unparseable
+vs unreachable certificates; protocol/cipher probes report
+their own limitations. NEW-01 (v3.3.2 release-body correction,
+owner spelling `KyrilosKamal`) noted in CHANGELOG/notes.
+Release prep in the same branch: version 3.3.3 single-sourced,
+CHANGELOG `[3.3.3] - 2026-12-13`, README/website version/count
+synced (1022; edits are version/count strings only on top of
+the shipped layout/demo), `docs/release-notes-v3.3.3.md` added.
+Tests: `tests/test_audit8_new02_03.py` (15: normalize/internal/
+count/filter 6to4, unparseable-cert not-tested with protocol
+finding intact, inspect success flag, precise connect-failure
+limitation, CLI integration all-formats). Verification: full
+suite 1022 passed, coverage 90.27% (gate 89%), ruff/mypy,
+`--version`, loopback smoke recorded in the PR.
