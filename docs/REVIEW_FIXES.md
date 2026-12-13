@@ -1368,3 +1368,117 @@ server for redirects, mocked paramiko, fake collector.
   `not_scanned` (auth port not in `-p`), HTML/JSON/SARIF agree,
   secret absent from all formats, `--fail-on medium` exits 2 after
   reports are written. Suite total 822 tests (789 + 33 new).
+
+## Audit-2 Phase F — detection (branch `fix/audit2-phase-f-detection`)
+
+Tests first: `tests/test_audit_phase_f.py` (76 tests; collection
+failed before the fix on the missing CPE parser, and the integration
+test failed on the old behaviour) plus
+`tests/test_integration_phase_f.py` (1 end-to-end CLI test). No live
+network in tests: fake sessions, generated certificates, loopback
+servers only. No existing tests were weakened. Two old tests were
+updated to the new correct behaviour: `test_cve_modes` stats
+assertions now include the CVE-03 `records_returned` counter. The
+other old-behaviour assertions (distro suffix equality, attached
+pre-releases, header values, self-signed fixtures) still pass
+unchanged under the new rules.
+
+- **CVE-01** (`core/versioning.py`, `core/vuln_lookup.py`,
+  `core/online_cve.py`): the old regex discarded everything after
+  `-`/`+`/`~`, so `1.0.0-rc1` equalled `1.0.0`. Now the suffix is
+  classified (`classify_version_suffix`): pre-release words
+  (dev/snapshot/nightly < alpha < beta/milestone < pre/preview/ea <
+  rc/cr, with attached or dotted numbers, `1.0.0-alpha.2` <
+  `1.0.0-alpha.10`) sort before the release attached or after `-`/`~`;
+  digit-led and distro-word suffixes (`-1ubuntu`, `-1.el9`, `-3.fc40`)
+  and `+build` metadata are discarded as before, keeping the
+  medium-confidence possible-backport labelling; `final`/`ga` equal
+  the release and patch words sort after it. An unrecognized suffix
+  is ambiguous: distinct from and before the final release in
+  versioning, a medium-confidence match offline, and a
+  low-confidence (never high) match online — final-release equality
+  is never invented. Offline extraction and online banner parsing
+  keep pre-release/ambiguous suffixes in the version, so
+  `Apache/2.4.49-rc1` no longer matches the 2.4.49 final-release CVE.
+- **CVE-02** (`core/online_cve.py`, report): `parse_cpe23` splits on
+  unescaped colons only and unescapes components (`\:` `\\` `\-` in
+  vendor/product/version; escaped `\*`/`\-` are literal values, not
+  wildcard/NA). The previously unused `product` parameter now
+  validates part/vendor/product against the CPE dictionary names for
+  the queried product: a different part (`o`/`h`), vendor or product
+  never matches, suppresses the product-only fallback, and its
+  affected entry's `versions[]` are not evidence for the queried
+  product. NA (`-`) in part/vendor/product/version never matches.
+  Wildcard (`*`) in any of those is at most a low-confidence
+  informational `cpe_wildcard` match — the report treats it (and any
+  low-confidence online match) as informational, excluded from the
+  confirmed KPI and the `--fail-on` gate. Exact identity + version
+  stays high; range evidence still wins over a wildcard CPE.
+- **CVE-03** (`core/online_cve.py`, both scanners): stats now record
+  `records_returned` (accumulated), `cap_hit` and `cap_limit` — set
+  when a response fills the 25-record per-request cap, when findings
+  are truncated to `max_results`, when a cached result is truncated,
+  and when the network scanner's per-host store cap truncates.
+  `truncation_limitation(stats)` turns that into a "hit the
+  N-record cap … results are not complete" scan limitation, recorded
+  by both scanners so it reaches HTML, JSON `scan_limitations` and
+  SARIF `scanLimitations` through the existing mechanism.
+- **WEB-01** (`core/web_scanner.py`, report): header checks now key
+  `https_only` (HSTS) and finding attribution (protocol, port, dedup)
+  to the final response after approved redirects, so an http→https
+  redirect evaluates HSTS on the final HTTPS response and an
+  https→http downgrade does not. Findings carry `original_url`,
+  `final_url`/`url`, and the description preserves both URLs, so
+  every format shows them; the report findings list and SARIF
+  properties now carry `protocol` instead of dropping it. When the
+  final endpoint is HTTPS and the original was not, its TLS is
+  assessed with `check_ssl` if the final host is in the authorized
+  scope and the final port is an authorized web port (skipping the
+  duplicate when that endpoint gets its own scan iteration);
+  otherwise a limitation states its TLS was not tested.
+- **WEB-02** (`core/web_scanner.py`): CSP is evaluated effectively.
+  Duplicate directives are first-wins. Fallback chains:
+  script-src-elem → script-src → default-src, script-src-attr →
+  script-src → default-src, script-src → default-src for
+  `'unsafe-eval'`, and the style-src-elem/-attr equivalents, so
+  `script-src` overrides `default-src` for scripts and style is
+  considered. A nonce/hash (or `'strict-dynamic'`) in the governing
+  script/style directive makes `'unsafe-inline'` ineffective per
+  spec (an explicit `-attr 'unsafe-inline'` remains a finding).
+  Multiple CSP headers are separate policies enforced as an
+  intersection: a weak source is a finding only when every policy
+  effectively allows it — one policy blocking it blocks it in the
+  browser — while a policy that does not govern a category restricts
+  nothing there and does not rescue another policy's weakness; a
+  category no policy governs is not itself a finding. All header
+  values are read (`getall`), so duplicate CSP/Referrer-Policy
+  headers are seen. `frame-ancestors` restriction likewise applies
+  across policies.
+- **WEB-03** (`core/web_scanner.py`): Referrer-Policy applies the
+  last recognized token; `unsafe-url` (including as the last token,
+  e.g. `no-referrer, unsafe-url`) is a new `weak_header` finding at
+  the signature's Low severity with "valid but weak" wording, while
+  `unsafe-url, no-referrer` passes and unrecognized values stay
+  `invalid_header`.
+- **TLS-02** (`core/tls_scanner.py`, `config/signatures.json`):
+  `cryptography` is a declared runtime dependency, so the
+  verification route was taken (no new dependency, no rename).
+  `analyze_certificate` reports `self_issued` (issuer == subject),
+  `signature_verified` (True/False/None) and `self_signed` only when
+  both hold, verifying RSA (PKCS#1 v1.5 and PSS), EC, DSA and
+  Ed25519/Ed448 signatures with the certificate's own key. A
+  self-issued certificate signed by a different key produces no
+  self-signed finding; the signature description now states the
+  verification. OpenSSL verify-code classification (18/19) is
+  unchanged, as that is OpenSSL's own verdict.
+- Integration (`tests/test_integration_phase_f.py`): real CLI over
+  loopback — HTTP redirects to an HTTPS service with no HSTS, an
+  effective-safe CSP (weak `default-src` overridden by script/style),
+  `Referrer-Policy: no-referrer, unsafe-url`, a verified self-signed
+  certificate and an `Apache/2.4.49-rc1` banner. HTML/JSON/SARIF
+  agree: exactly one HSTS finding attributed to the final
+  https endpoint with original + final URL, no CSP finding, weak
+  Referrer-Policy and self-signed findings present, no
+  CVE-2021-41773, redirect limitation in every format, and
+  `--fail-on medium` exits 2 after reports are written. Suite total
+  899 tests (822 + 77 new).
