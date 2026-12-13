@@ -19,7 +19,7 @@ It discovers live hosts, scans ports, grabs service banners, checks web services
 
 > **Authorized use only.** Scan only systems you own or have explicit written permission to test.
 
-![Sample executive report](docs/report-screenshot.png)
+![SecAppliance demo — offline loopback scan and executive report](docs/demo.gif)
 
 *Sample executive report from a loopback fixture scan (expired self-signed TLS service, plain HTTP service and SSH banner on 127.0.0.1, offline mode, operator `sample`). Full sample: [docs/sample-report.html](docs/sample-report.html).*
 

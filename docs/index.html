@@ -57,7 +57,7 @@ h1 .accent{color:var(--blue)}
 .btn.primary{background:var(--blue2);border-color:var(--blue2);color:#fff}
 .btn.primary:hover{background:var(--blue)}
 .shot{margin:0}
-.shot img{max-width:100%;width:100%;height:auto;display:block;border:1px solid var(--border);
+.shot img,.shot video{max-width:100%;width:100%;height:auto;display:block;border:1px solid var(--border);
   border-radius:var(--radius);box-shadow:0 24px 60px rgba(0,0,0,.5)}
 .shot figcaption{color:var(--faint);font-size:.88rem;margin-top:10px;text-align:center}
 section{padding:64px 0}
@@ -174,9 +174,10 @@ footer{border-top:1px solid var(--border);padding:40px 0 48px;color:var(--muted)
       </div>
     </div>
     <figure class="shot">
-      <img src="report-screenshot.png" width="1280" height="1500"
-           alt="SecAppliance executive report from a loopback scan, showing scope, offline mode, finding counts by severity, and open ports">
-      <figcaption>Executive report from a loopback fixture scan (expired self-signed TLS, plain HTTP and SSH banner services, offline mode).
+      <video src="demo.mp4" width="960" height="540" autoplay muted loop playsinline
+             poster="report-screenshot.png"
+             aria-label="SecAppliance demo: an offline loopback scan in the terminal, then the executive HTML report it generates"></video>
+      <figcaption>Demo: an offline loopback scan, then the executive report it generates (expired self-signed TLS, plain HTTP and SSH banner services, offline mode).
       <a href="sample-report.html">Open the full sanitized sample</a>.</figcaption>
     </figure>
   </div>
