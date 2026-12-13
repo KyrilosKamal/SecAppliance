@@ -1991,3 +1991,17 @@ Full suite, ruff, mypy, coverage, packaging and smoke results
 recorded in the PR. Known limit: a finding whose producing
 connection's peername is unavailable (injected test sessions,
 transport without peername) records unknown rather than guessing.
+
+## v3.3.1 release prep (branch `release/v3.3.1`)
+
+Patch release for audit-4 FIND-01 + audit-5 FIND-02 (both merged
+to main before this prep). Version 3.3.1 in `main.__version__`
+only (single-sourced); CHANGELOG Unreleased FIND-01/FIND-02
+entries moved under `[3.3.1] - 2026-12-13`; README/website
+version and test count synced (985, grep-verified no stale
+972/975 as current); SECURITY.md already covers 3.3.x;
+`docs/release-notes-v3.3.1.md` added, modelled on the v3.3.0
+notes. Verification: full suite 985 passed, ruff clean, bare
+mypy clean, `--version` prints `SecAppliance 3.3.1`, real CLI
+loopback smoke (`-t 127.0.0.1 -p 22,80,443 --format all`) exit
+0 with HTML/JSON/SARIF generated, schema v8.

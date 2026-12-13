@@ -7,6 +7,12 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
 
 ## [Unreleased]
 
+## [3.3.1] - 2026-12-13
+
+Patch release (audits 4 and 5): correct endpoint attribution for
+web/TLS findings. No new features; default scans still make zero
+external calls.
+
 ### Fixed
 - **Audit-5 FIND-02 — actual connected peer IP attribution.**
   `target_ip` was the endpoint's first scope-validated DNS address
