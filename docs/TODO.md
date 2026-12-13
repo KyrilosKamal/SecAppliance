@@ -13,6 +13,11 @@
   regeneration): done; ship in v3.3.0. See `docs/REVIEW_FIXES.md`
   and `CHANGELOG.md`.
 
+- **Audit-7 FIND-03/04/05/06/07** (redirect rebinding, hostname
+  identity, mapped exclusions, all TLS backends, writer cleanup):
+  done locally, unreleased. Branch protection remains a repo-settings
+  decision for the owner, not code.
+
 ## Deferred items
 
 - **UDP scanning and OS fingerprinting**: not supported; scanning is
