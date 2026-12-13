@@ -111,14 +111,16 @@ def test_stats_count_failed_request():
     stats = {"calls": 0, "errors": 0}
     findings = run(lookup_online_cves(FakeSession(payload=None, status=503), "Apache/2.4.52", stats=stats))
     assert findings == []
-    assert stats == {"calls": 1, "errors": 1}
+    # Phase F (CVE-03): stats also record records returned (0 here).
+    assert stats == {"calls": 1, "errors": 1, "records_returned": 0}
 
 
 def test_stats_count_successful_request():
     stats = {"calls": 0, "errors": 0}
     payload = [cve_record("CVE-1", ("2.4.52",))]
     run(lookup_online_cves(FakeSession(payload=payload), "Apache/2.4.52", stats=stats))
-    assert stats == {"calls": 1, "errors": 0}
+    # Phase F (CVE-03): stats also record records returned.
+    assert stats == {"calls": 1, "errors": 0, "records_returned": 1}
 
 
 def test_cache_hit_is_not_a_request():
