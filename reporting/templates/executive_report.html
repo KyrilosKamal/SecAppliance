@@ -433,6 +433,8 @@
                         Authenticated connection mapping was skipped: this is a remote target and no credentials were supplied. Re-run with --username to collect live sockets.
                     {% elif connection_status == 'no_service' %}
                         Authenticated collection skipped: the SSH/WinRM service was not reachable on this host, so no credentials were sent.
+                    {% elif connection_status == 'not_scanned' %}
+                        Authenticated collection skipped: the SSH/WinRM auth port was not scanned, so no credentials were sent. Include the auth port in --ports to enable collection.
                     {% elif connection_status == 'success_empty' %}
                         Collection succeeded and observed zero active connections.
                     {% elif connection_status == 'auth_failure' %}
