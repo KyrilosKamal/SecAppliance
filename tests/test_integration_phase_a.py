@@ -146,9 +146,12 @@ def test_integration_full_pipeline_phase_a(monkeypatch, workdir):
                 _ThreadedServer(tls_handler,
                                 tls_context=_expired_tls_context(workdir)) as tls:
             # Hostname resolves to an allowed + an excluded address (SEC-02).
+            async def _resolve(hostname, timeout=None):
+                return ["127.0.0.1", "127.0.0.2"]
+
             monkeypatch.setattr(
-                main_module, "resolve_hostname_addresses",
-                lambda hostname: ["127.0.0.1", "127.0.0.2"])
+                main_module, "resolve_hostname_addresses_async",
+                _resolve)
             out_dir = workdir / "reports"
             result = _invoke_cli(monkeypatch, workdir, [
                 "-t", "app.example.com", "--i-have-authorization",

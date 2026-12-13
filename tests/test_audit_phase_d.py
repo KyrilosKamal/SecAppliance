@@ -169,7 +169,11 @@ def test_perf02_estimate_math_and_rate():
     assert est["port_attempts"] == 254 * 1024
     assert est["discovery_attempts"] == 254 * 5
     assert est["web_attempts"] == 254 * 4
-    assert est["total_attempts"] == 254 * (1024 + 5 + 4)
+    # Phase G (PERF-01): redirect hops (5/web port) and TLS fan-out
+    # (11/web port) are counted too; the estimate is approximate.
+    assert est["redirect_attempts"] == 254 * 4 * 5
+    assert est["tls_attempts"] == 254 * 4 * 11
+    assert est["total_attempts"] == 254 * (1024 + 5 + 4 + 20 + 44)
     assert est["min_seconds_at_rate"] == est["total_attempts"] / 100.0
     assert estimate_workload(1, 10, 0, 0, 0)["min_seconds_at_rate"] is None
 

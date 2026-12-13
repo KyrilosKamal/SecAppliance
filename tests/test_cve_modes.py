@@ -128,7 +128,10 @@ def test_cache_hit_is_not_a_request():
     cached = [{"cve_id": "X", "summary": "s", "severity": "HIGH", "cvss_score": 7.0}]
     run(lookup_with_cache(FakeSession(payload=[]), FakeCacheDB(cached=json.dumps(cached)),
                           "Apache/2.4.52", stats=stats))
-    assert stats == {"calls": 0, "errors": 0}
+    # Phase G (ENRICH-01): a cache hit counts no request but records
+    # the per-source status the cached data was produced under.
+    assert stats == {"calls": 0, "errors": 0, "source_status": {
+        "circl": "ok", "kev": "ok", "epss": "ok"}}
 
 
 def test_unparseable_banner_is_not_a_request():

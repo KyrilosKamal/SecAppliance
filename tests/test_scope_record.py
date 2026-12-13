@@ -21,6 +21,8 @@ SCOPE_KEYS = {
     "resolved_addresses",
     # NET-01: effective discovery probe set.
     "discovery_ports",
+    # SCOPE-01 (Phase G): full port list, force flag, DNS timeout.
+    "ports", "force", "dns_timeout",
 }
 
 SCANS_V2 = """
