@@ -1182,6 +1182,7 @@ class WebScanner:
         # also means the date-bearing finding wins the dedup race below.
         context = self._get_ssl_context(verify=False)
         inspected = False
+        cert_unparseable = False
         try:
             if self.rate_limiter is not None:
                 await self.rate_limiter.acquire()
@@ -1196,10 +1197,13 @@ class WebScanner:
                 if ssl_obj:
                     der = ssl_obj.getpeercert(binary_form=True)
                     if der:
-                        inspected = True
-                        self._inspect_certificate(
+                        # NEW-03: DER bytes alone are not an inspection;
+                        # only a successfully parsed/analysed
+                        # certificate counts as assessed.
+                        inspected = self._inspect_certificate(
                             findings, host, port, der,
                             peer_ip=peer_ip_from_writer(writer))
+                        cert_unparseable = not inspected
             finally:
                 writer.close()
                 try:
@@ -1211,15 +1215,23 @@ class WebScanner:
         except Exception as e:
             logger.debug(f"SSL certificate inspection failed for {format_target(host, port)}: {e}")
         if not inspected:
-            # FIND-06: this validated backend was not assessed; say so
-            # instead of letting another backend's result stand for it.
+            # FIND-06/NEW-03: this validated backend's certificate
+            # was not assessed; say exactly that instead of letting
+            # another backend's result stand for it. Protocol/cipher
+            # probes below run independently and record their own
+            # limitations, so this note must not claim they were
+            # not assessed.
+            reason = (
+                "the peer certificate could not be parsed; its "
+                "certificate checks were not assessed."
+                if cert_unparseable else
+                "certificate inspection could not connect to that "
+                "validated address; its certificate was not assessed."
+            )
             for address in validated:
                 self._record_limitations([
                     f"TLS on {format_target(host, port)} via backend "
-                    f"{address} was not tested: certificate inspection "
-                    "could not connect to that validated address; its "
-                    "certificate/protocol/cipher configuration was not "
-                    "assessed."
+                    f"{address} was not tested: {reason}"
                 ])
 
         # Then attempt a verified connection to surface the certificate errors that
@@ -1354,19 +1366,26 @@ class WebScanner:
             "those results are not an all-clear. (%s)", ", ".join(unavailable)
         )
 
-    def _inspect_certificate(self, findings: List, host: str, port: int, der: bytes, peer_ip: Optional[str] = None) -> None:
-        """Report everything the certificate itself proves, via tls_scanner."""
+    def _inspect_certificate(self, findings: List, host: str, port: int, der: bytes, peer_ip: Optional[str] = None) -> bool:
+        """Report everything the certificate itself proves, via tls_scanner.
+
+        Returns True only when the certificate was successfully
+        parsed and analysed (NEW-03); False when it could not be
+        parsed, so the caller records a not-tested limitation
+        instead of treating received DER bytes as an assessment.
+        """
         try:
             facts = analyze_certificate(der, host)
         except ValueError as e:
             logger.debug(f"Could not parse the peer certificate for {format_target(host, port)}: {e}")
-            return
+            return False
 
         for finding in certificate_findings(facts):
             self._add_ssl_finding(
                 findings, host, port, finding["type"], dict(finding["extra"]),
                 peer_ip=peer_ip
             )
+        return True
 
     def _add_ssl_finding(self, findings: List, host: str, port: int, error_type: str, extra: Dict = None, peer_ip: Optional[str] = None):
         """Helper to add SSL finding from signatures.
