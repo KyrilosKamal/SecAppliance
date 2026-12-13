@@ -56,11 +56,15 @@ def _ensure_mode(path: Path, mode: int, kind: str) -> bool:
 
 def ensure_private_dir(path) -> bool:
     """Make an existing directory owner-only (0700) where POSIX allows."""
+    if os.name == "nt":  # check before Path(): mode bits are meaningless
+        return True
     return _ensure_mode(Path(path), _DIR_MODE, "data directory")
 
 
 def ensure_private_file(path) -> bool:
     """Make an existing file owner-only (0600) where POSIX allows."""
+    if os.name == "nt":
+        return True
     return _ensure_mode(Path(path), _FILE_MODE, "file")
 
 

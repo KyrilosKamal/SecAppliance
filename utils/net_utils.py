@@ -185,6 +185,7 @@ _NO_RECORDS_ERRNOS = frozenset(
     value for value in (
         getattr(socket, "EAI_NODATA", None),  # -5 on glibc
         -5,
+        11004,  # WSANO_DATA on Windows
     ) if value is not None
 )
 
