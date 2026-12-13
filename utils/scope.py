@@ -42,8 +42,16 @@ def normalize_address(address):
 
 
 def normalize_network(network):
-    """IPv4 form of a mapped-IPv6 network (``::ffff:10.0.0.0/104``
-    is ``10.0.0.0/8``); other networks pass through unchanged."""
+    """IPv4 form of a transition-form IPv6 network.
+
+    ``::ffff:10.0.0.0/104`` (mapped) is ``10.0.0.0/8`` and
+    ``2002:0a00::/24`` (6to4, NEW-02) embeds ``10.0.0.0/8``: the
+    embedded IPv4 occupies bits 16-48, so a 6to4 prefix of length
+    ``p >= 16`` fixes the first ``p - 16`` embedded bits (capped at
+    a full /32 once the prefix reaches the subnet bits). Networks
+    broader than the 6to4 space itself, and all other networks,
+    pass through unchanged.
+    """
     if isinstance(network, ipaddress.IPv6Network) \
             and network.prefixlen >= 96 \
             and network.network_address.ipv4_mapped is not None \
@@ -51,6 +59,16 @@ def normalize_network(network):
         return ipaddress.IPv4Network(
             (int(network.network_address.ipv4_mapped),
              network.prefixlen - 96))
+    if isinstance(network, ipaddress.IPv6Network) \
+            and network.prefixlen >= 16 \
+            and network.network_address.sixtofour is not None:
+        embedded = (int(network.network_address) >> 80) & 0xFFFFFFFF
+        v4_prefix = min(32, network.prefixlen - 16)
+        if v4_prefix:
+            embedded &= (0xFFFFFFFF << (32 - v4_prefix)) & 0xFFFFFFFF
+        else:
+            embedded = 0
+        return ipaddress.IPv4Network((embedded, v4_prefix))
     return network
 
 
@@ -148,23 +166,48 @@ def count_hosts(target: str, excludes: Iterable[ipaddress._BaseNetwork] = (),
     """
     excludes = [normalize_network(net) for net in (excludes or [])]
     try:
-        network = normalize_network(
-            ipaddress.ip_network(target, strict=False))
+        raw_network = ipaddress.ip_network(target, strict=False)
     except ValueError:
         # A hostname: resolution happens in the scanner (SEC-02); as a pure
         # helper this can only report the single named target.
         return 1
+    # A mapped-IPv6 target normalizes to IPv4 with the same host
+    # count. A 6to4 target must NOT: the scanner expands the IPv6
+    # range itself, so counting the embedded IPv4 network would
+    # undercount the workload (NEW-02). Instead, IPv4 exclusions
+    # are translated into the target's own address space below,
+    # mirroring is_excluded()'s per-address unwrapping.
+    network = normalize_network(raw_network)
+    if isinstance(raw_network, ipaddress.IPv6Network) \
+            and raw_network.network_address.sixtofour is not None \
+            and raw_network.prefixlen >= 16:
+        network = raw_network
 
     first, last = _host_interval(network)
     # Overlapping exclusion intervals, clipped to the host interval.
     cuts = []
     for excluded in excludes:
-        if excluded.version != network.version:
-            continue
-        cut_first = max(first, int(excluded.network_address))
-        cut_last = min(last, int(excluded.broadcast_address))
-        if cut_first <= cut_last:
-            cuts.append((cut_first, cut_last))
+        intervals = []
+        if excluded.version == network.version:
+            intervals.append((int(excluded.network_address),
+                              int(excluded.broadcast_address)))
+        elif network.version == 6 and excluded.version == 4:
+            # The IPv4 exclusion also covers the transition forms
+            # embedding it: 6to4 (2002:<ipv4>::) and mapped
+            # (::ffff:<ipv4>). Each is one contiguous interval.
+            embedded = int(excluded.network_address)
+            span = int(excluded.broadcast_address) - embedded
+            intervals.append(((0x2002 << 112) | (embedded << 80),
+                              (0x2002 << 112)
+                              | ((embedded + span) << 80)
+                              | ((1 << 80) - 1)))
+            intervals.append(((0xFFFF << 32) | embedded,
+                              (0xFFFF << 32) | (embedded + span)))
+        for raw_first, raw_last in intervals:
+            cut_first = max(first, raw_first)
+            cut_last = min(last, raw_last)
+            if cut_first <= cut_last:
+                cuts.append((cut_first, cut_last))
     cuts.sort()
 
     ceiling = limit + 1 if limit and limit > 0 else None
