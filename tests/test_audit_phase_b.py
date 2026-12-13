@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
 from core.report_generator import (
-    HTMLReportGenerator, build_sarif_report, findings_at_or_above,
+    HTMLReportGenerator, build_sarif_report, gate_count_at_or_above,
 )
 from core.tls_scanner import (
     analyze_certificate, certificate_findings, classify_handshake_error,
@@ -339,8 +339,8 @@ LOW_CONF = {"cve_id": "CVE-2099-0002", "summary": "s", "severity": "CRITICAL",
 
 def test_cve01_high_confidence_online_cve_gates_and_sarifs(workdir):
     data, result, sarif = _online_scenario(workdir, [HIGH_CONF])
-    gate = result.get("gate_findings") or result["findings"]
-    assert findings_at_or_above(gate, "CRITICAL")
+    # PERF-02: the gate is reported as per-severity counts.
+    assert gate_count_at_or_above(result["gate_counts"], "CRITICAL")
     titles = [r["message"]["text"] for r in
               sarif["runs"][0]["results"]]
     assert any("CVE-2099-0001" in t for t in titles)
@@ -351,8 +351,8 @@ def test_cve01_high_confidence_online_cve_gates_and_sarifs(workdir):
 
 def test_cve01_low_confidence_online_cve_does_not_gate(workdir):
     _data, result, sarif = _online_scenario(workdir, [LOW_CONF])
-    gate = result.get("gate_findings") or result["findings"]
-    assert findings_at_or_above(gate, "CRITICAL") == []
+    # PERF-02: the gate is reported as per-severity counts.
+    assert gate_count_at_or_above(result["gate_counts"], "CRITICAL") == 0
     titles = [r["message"]["text"] for r in sarif["runs"][0]["results"]]
     assert not any("CVE-2099-0002" in t for t in titles)
 

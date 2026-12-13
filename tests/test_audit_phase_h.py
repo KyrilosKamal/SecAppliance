@@ -248,9 +248,8 @@ def test_exit_2_on_fail_on_gate(monkeypatch, workdir):
             pass
 
         async def generate_reports(self, scan_id, formats, tool_version=None):
-            finding = {"severity": "HIGH", "title": "gate finding"}
-            return {"paths": {}, "findings": [finding],
-                    "gate_findings": [finding]}
+            return {"paths": {}, "findings_count": 1,
+                    "gate_counts": {"HIGH": 1}}
 
     monkeypatch.setattr(
         main_module, "HTMLReportGenerator", _GateReportGenerator)
