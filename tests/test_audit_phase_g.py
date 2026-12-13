@@ -167,10 +167,13 @@ def test_dns_failure_wording_distinguishes_causes():
 
     nxdomain = socket.gaierror(socket.EAI_NONAME, "Name or service not known")
     assert "does not exist" in dns_failure_reason(nxdomain)
+    # Windows has no EAI_NODATA and gaierror(-5) remaps to 11001 there;
+    # WSANO_DATA (11004) is its no-records code.
     no_data = socket.gaierror(
-        getattr(socket, "EAI_NODATA", -5), "No address associated")
+        getattr(socket, "EAI_NODATA", 11004), "No address associated")
     assert "no address records" in dns_failure_reason(no_data)
-    again = socket.gaierror(socket.EAI_AGAIN, "Temporary failure")
+    again = socket.gaierror(
+        getattr(socket, "EAI_AGAIN", 11002), "Temporary failure")
     assert "resolver" in dns_failure_reason(again)
     other = socket.gaierror(-999, "boom")
     assert "resolver" in dns_failure_reason(other)
