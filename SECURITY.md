@@ -70,8 +70,9 @@ Everything stays on the operator's machine:
   value is an error, never silently replaced); otherwise the per-user platform
   directory (`~/.local/share/SecAppliance` on Linux,
   `~/Library/Application Support/SecAppliance` on macOS,
-  `%LOCALAPPDATA%\SecAppliance\SecAppliance` on Windows — the doubled segment
-  is a known platformdirs quirk tracked in `docs/TODO.md`), falling back to
+  `%LOCALAPPDATA%\SecAppliance` on Windows; data in the legacy doubled
+  `%LOCALAPPDATA%\SecAppliance\SecAppliance` directory is copied over
+  once, never deleted), falling back to
   `~/.secappliance`, then a temporary directory, with each fallback logged.
   Created directories use mode `0700` on POSIX; an existing directory
   with broader permissions is tightened to `0700` best-effort, with a
