@@ -7,6 +7,13 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
 
 ## [Unreleased]
 
+## [3.3.0] - 2026-12-13
+
+Audit-3 release (Phases I, K, L): TLS pinning + final-endpoint
+assessment, report streaming, and sample report/screenshot
+regeneration. Default scans still make zero external calls; online
+CVE lookup remains opt-in (`--online`).
+
 ### Fixed
 - **Audit-3 Phase I — TLS pinning + final-endpoint assessment**
   (external audit, verified in code; audit-3 IDs, unrelated to the
