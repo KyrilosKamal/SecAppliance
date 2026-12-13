@@ -33,8 +33,14 @@ def test_find06_every_validated_backend_assessed(workdir):
     async def scenario():
         good_runner, port = await _tls_server(
             workdir, "good", "127.0.0.1", 0)
-        bad_runner, _ = await _tls_server(
-            workdir, "bad", "127.0.0.2", port, days_after=-1)
+        try:
+            bad_runner, _ = await _tls_server(
+                workdir, "bad", "127.0.0.2", port, days_after=-1)
+        except OSError:
+            # macOS does not bind 127.0.0.2 by default (no loopback alias);
+            # the two-backend behaviour is covered on Linux/Windows CI.
+            await good_runner.cleanup()
+            pytest.skip("127.0.0.2 not bindable on this platform")
         try:
             scanner = ws.WebScanner(None, offline=True)
             findings = await scanner.check_ssl(
