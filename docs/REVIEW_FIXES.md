@@ -1902,3 +1902,48 @@ PyPI). Verification: full suite 972 passed, ruff clean, bare mypy
 clean, `--version` prints `SecAppliance 3.3.0`, real CLI loopback
 smoke (`127.0.0.1 -p 9 -w 9 --offline --format all`, temp data
 dir) generated HTML/JSON/SARIF.
+
+## Audit-4 FIND-01 — redirect endpoint target attribution
+
+Problem: `WebScanner.scan_host()` stored all findings (header + TLS,
+original + final redirect endpoint) via
+`add_vulnerabilities_batch(host_id, ...)` under the original host
+row, and the row dicts dropped the endpoint identity the findings
+already carried (`host`, `port`, `url`, `original_url`, `final_url`).
+Report queries joined `vulnerabilities -> hosts` for the IP, so a
+final endpoint's findings inherited the original host's IP address
+in HTML grouping/labels, JSON `findings[].ip`, SARIF location and
+properties, and recommendation targets — correct port/description,
+wrong target IP.
+
+Fix: findings carry explicit `target_host` at creation (header:
+final host; TLS: assessed host). `scan_host()` resolves each
+finding's endpoint identity: `target_ip` is the endpoint's first
+scope-validated address (the set connections were pinned to;
+IP-literal targets are their own address; no validated set recorded
+leaves NULL), plus `target_url`/`original_url`/`final_url`.
+Schema migration 8 adds nullable `target_host`, `target_ip`,
+`target_url`, `original_url`, `final_url` to `vulnerabilities`
+(additive; fresh CREATE TABLE includes them; pre-migration backup
+rules unchanged). Legacy rows keep NULL and every report query uses
+`COALESCE(v.target_ip, h.ip_address)`, so old databases report
+exactly as before. Streaming and materializing report paths share
+the effective-IP ordering/grouping; JSON/SARIF gain the identity
+fields additively (absent for legacy findings, byte-identical
+legacy output); HTML shows the effective `ip:port (target_host)`.
+Scope/DNS/pinning/authorization, offline default, credential
+handling, cancellation and bounded-memory streaming are untouched.
+Known limit: with several validated addresses, `target_ip` records
+the first validated address, not necessarily the one that answered.
+
+Verification: `tests/test_audit4_find01.py` (https original
+127.0.0.1 redirects to https final ::1, expired cert on final,
+self-signed on original: DB rows, JSON, SARIF and HTML all assert
+the actual target IP/host/port and original/final URLs; header
+findings attributed to the final endpoint; no duplicates; legacy
+v7 database migrates to v8 preserving its finding, reported under
+the host IP in all formats) and
+`tests/test_integration_audit4.py` (real CLI loopback redirect
+pipeline, `--format all --fail-on low` exit 2, stored identity +
+schema v8 asserted). Full suite, ruff, mypy, coverage and smoke
+results recorded in the PR.

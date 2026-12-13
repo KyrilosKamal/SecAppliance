@@ -7,6 +7,19 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
 
 ## [Unreleased]
 
+### Fixed
+- **Audit-4 FIND-01 — redirect endpoint target attribution.**
+  `scan_host()` stored every web finding under the original host's
+  `host_id`, so TLS/header findings from a final redirect endpoint
+  inherited the original host's IP address in reports. Findings now
+  carry their actual endpoint identity (`target_host`, `target_ip`,
+  `target_url`, `original_url`, `final_url`; schema migration 8,
+  additive and nullable — legacy rows report under the host identity
+  exactly as before). HTML groups and labels findings by the
+  effective target IP; JSON findings and SARIF results/properties
+  carry the endpoint identity additively. Scope, DNS validation,
+  pinning and authorization behavior are unchanged.
+
 ## [3.3.0] - 2026-12-13
 
 Audit-3 release (Phases I, K, L): TLS pinning + final-endpoint

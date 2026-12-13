@@ -100,7 +100,7 @@ def test_v3_database_migrates_to_current_with_backup(workdir):
             await db.close()
 
     version, scan = run(scenario())
-    assert version == SCHEMA_VERSION == 7  # migration 7: enrichment status
+    assert version == SCHEMA_VERSION == 8  # migration 8: finding target identity
     assert scan["operator"] == "alice"            # row intact
     assert scan["notes"] == []                    # NULL -> empty list
     assert "notes_json" in _columns(path)

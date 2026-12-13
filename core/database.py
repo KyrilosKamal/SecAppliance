@@ -21,7 +21,7 @@ def _parse_timestamp(value: str) -> Optional[datetime]:
 
 
 #: Latest schema version. Bump together with a new MIGRATIONS entry.
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 
 def _parse_scope_json(value):
@@ -194,6 +194,19 @@ async def _migration_7_enrichment_status(connection) -> None:
         connection, "scans", "enrichment_status_json", "TEXT")
 
 
+async def _migration_8_finding_target_identity(connection) -> None:
+    """Store the actual endpoint a finding belongs to (FIND-01).
+
+    A redirect's final endpoint differs from the scanned host row, so
+    findings carry their own target host/IP/URLs. Additive and
+    nullable: legacy rows keep NULL and reports fall back to the
+    host row's identity, exactly as before.
+    """
+    for column in ("target_host", "target_ip", "target_url",
+                   "original_url", "final_url"):
+        await _ensure_column(connection, "vulnerabilities", column, "TEXT")
+
+
 #: Ordered migrations: (version, name, coroutine taking a connection).
 MIGRATIONS = (
     (1, "baseline", _migration_1_baseline),
@@ -203,6 +216,7 @@ MIGRATIONS = (
     (5, "online_cve_enrichment", _migration_5_online_cve_enrichment),
     (6, "scan_coverage", _migration_6_scan_coverage),
     (7, "enrichment_status", _migration_7_enrichment_status),
+    (8, "finding_target_identity", _migration_8_finding_target_identity),
 )
 
 
@@ -329,6 +343,11 @@ class DatabaseManager:
                         remediation TEXT,
                         port INTEGER,
                         protocol TEXT,
+                        target_host TEXT,
+                        target_ip TEXT,
+                        target_url TEXT,
+                        original_url TEXT,
+                        final_url TEXT,
                         FOREIGN KEY (host_id) REFERENCES hosts (id) ON DELETE CASCADE
                     )
                 """)
@@ -950,7 +969,9 @@ class DatabaseManager:
         Args:
             host_id: The ID of the host the findings belong to.
             vulnerabilities: Dictionaries with title, severity, description,
-                remediation, port and protocol keys.
+                remediation, port and protocol keys, plus optional
+                target_host/target_ip/target_url/original_url/final_url
+                endpoint identity (FIND-01; absent = host identity).
 
         Returns:
             The number of rows inserted (0 for an empty list).
@@ -964,8 +985,8 @@ class DatabaseManager:
                     return 0
                 await self.connection.executemany(
                     """
-                    INSERT INTO vulnerabilities (host_id, title, severity, description, remediation, port, protocol)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO vulnerabilities (host_id, title, severity, description, remediation, port, protocol, target_host, target_ip, target_url, original_url, final_url)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     [
                         (
@@ -976,6 +997,11 @@ class DatabaseManager:
                             row.get("remediation"),
                             row.get("port"),
                             row.get("protocol"),
+                            row.get("target_host"),
+                            row.get("target_ip"),
+                            row.get("target_url"),
+                            row.get("original_url"),
+                            row.get("final_url"),
                         )
                         for row in vulnerabilities
                     ]

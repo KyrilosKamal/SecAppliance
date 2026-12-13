@@ -912,6 +912,7 @@ class WebScanner:
                         "type": finding_type,
                         "header": header_name,
                         "host": final_host,
+                        "target_host": final_host,
                         "port": final_port,
                         "original_port": port,
                         "protocol": final_scheme,
@@ -1276,6 +1277,7 @@ class WebScanner:
             "description": description,
             "remediation": sig["remediation"],
             "host": format_target(host, port),
+            "target_host": host,
             "port": port,
             "protocol": "https",
             # Certificate metadata parsed from the DER form (None when unknown).
@@ -1440,6 +1442,28 @@ class WebScanner:
                             f"port {finding_port}" not in title.lower():
                         title = f"{title}{port_info}"
 
+                    # FIND-01: preserve the actual endpoint identity.
+                    # Header findings belong to the final endpoint,
+                    # TLS findings to the endpoint assessed; neither
+                    # may inherit the original host row's IP when a
+                    # redirect crossed to a different endpoint. The
+                    # target IP is the endpoint's first scope-validated
+                    # address (the set connections were pinned to);
+                    # an IP-literal target is its own address. With
+                    # no validated set recorded, target_ip stays None
+                    # and reports fall back to the host identity.
+                    target_host = (
+                        finding.get("target_host")
+                        or finding.get("host") or host)
+                    target_host = str(target_host).strip().strip("[]")
+                    validated = self._validated_endpoints.get(
+                        self._endpoint_key(target_host, finding_port))
+                    if validated:
+                        target_ip = validated[0]
+                    elif is_ip_address(target_host):
+                        target_ip = target_host
+                    else:
+                        target_ip = None
                     vuln_rows.append({
                         "title": title,
                         "severity": finding.get("severity", "Info"),
@@ -1447,6 +1471,13 @@ class WebScanner:
                         "remediation": finding.get("remediation", ""),
                         "port": finding.get("port"),
                         "protocol": finding.get("protocol"),
+                        "target_host": target_host,
+                        "target_ip": target_ip,
+                        "target_url": finding.get("url") or (
+                            f"{protocol}://"
+                            f"{self._url_host(target_host)}:{finding_port}"),
+                        "original_url": finding.get("original_url") or url,
+                        "final_url": finding.get("final_url") or final_url,
                     })
 
                 await self.db.add_vulnerabilities_batch(host_id, vuln_rows)
