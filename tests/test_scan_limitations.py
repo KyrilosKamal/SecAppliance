@@ -395,10 +395,11 @@ def test_static_limitation_recorded_once_for_three_tls_ports(workdir):
     from core.web_scanner import WebScanner
 
     class Stub(WebScanner):
-        async def scan_protocols(self, host, port):
+        async def scan_protocols(self, host, port, addresses=None):
             return {"baseline_ok": True, "results": {"TLSv1.2": "accepted"}, "details": {}}
 
-        async def scan_ciphers(self, host, port, protocol_result):
+        async def scan_ciphers(self, host, port, protocol_result,
+                           addresses=None):
             return {"results": {}, "ciphers": {}, "details": {}}
 
     async def scenario(probe):

@@ -350,10 +350,11 @@ class CipherStubScanner(WebScanner):
         self._protocol_result = protocol_result
         self._cipher_result = cipher_result
 
-    async def scan_protocols(self, host, port):
+    async def scan_protocols(self, host, port, addresses=None):
         return self._protocol_result
 
-    async def scan_ciphers(self, host, port, protocol_result):
+    async def scan_ciphers(self, host, port, protocol_result,
+                           addresses=None):
         return self._cipher_result
 
 

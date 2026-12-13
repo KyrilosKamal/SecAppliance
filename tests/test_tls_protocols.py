@@ -325,7 +325,7 @@ def test_real_loopback_server_pinned_to_tls12(workdir):
 
 # 12 -------------------------------------------------------------------------
 def test_protocol_findings_are_deduplicated_by_host_port(monkeypatch):
-    async def fake_scan(self, host, port):
+    async def fake_scan(self, host, port, addresses=None):
         return {
             "results": {"TLSv1.0": "accepted", "TLSv1.1": "rejected",
                         "TLSv1.2": "accepted", "TLSv1.3": "accepted"},
