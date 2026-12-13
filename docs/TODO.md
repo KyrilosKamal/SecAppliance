@@ -23,9 +23,13 @@
 - **Output formats**: CSV exporter and a `diff` command between two
   scans. (JSON/SARIF exporters and the `--fail-on <severity>` exit
   code landed in 3.0.0.)
-- **Report pagination/streaming** for very large inventories
-  (PERF-01 residual: safe wins done; the report still materializes
-  hosts/findings in memory).
+- **Report grouping-state bound** (PERF-02 residual): report
+  generation streams paginated rows and chunked HTML/JSON/SARIF
+  output, but recommendation grouping (distinct targets per title)
+  and SARIF rules still scale with distinct finding titles/targets,
+  and the materializing builder path remains for in-memory/fake
+  databases. A disk-spooled grouping pass would remove the last
+  inventory-proportional state.
 - **Package restructure / PyPI publication**: install is from GitHub
   (`pipx`/`pip` with a version tag) until then.
 - **Sample report and screenshot regeneration**: `docs/sample-report.html`
