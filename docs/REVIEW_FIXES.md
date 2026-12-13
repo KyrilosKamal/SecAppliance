@@ -2037,3 +2037,20 @@ notes. Verification: full suite 985 passed, ruff clean, bare
 mypy clean, `--version` prints `SecAppliance 3.3.1`, real CLI
 loopback smoke (`-t 127.0.0.1 -p 22,80,443 --format all`) exit
 0 with HTML/JSON/SARIF generated, schema v8.
+
+## v3.3.2 release prep (branch `release/v3.3.2`)
+
+Patch release for audit-7 FIND-03..FIND-07 (merged to main as
+PR #39 before this prep; macOS 127.0.0.2 skip in
+tests/test_audit7_find06_07.py already on main). Version 3.3.2 in
+`main.__version__` only (single-sourced); CHANGELOG Unreleased
+FIND-03..07 entries moved under `[3.3.2] - 2026-12-13`;
+README/website version and test count synced (1007,
+grep-verified no stale 985 as current; README/website edits are
+version/count strings only on top of the shipped PR #37/#38
+layout/demo); SECURITY.md already covers 3.3.x;
+`docs/release-notes-v3.3.2.md` added, modelled on the v3.3.1
+notes. Coverage gate ratcheted 84% -> 89% (measured 90.09%; a
+90% floor leaves under 0.1pt margin for platform skips).
+Verification: full suite, ruff, bare mypy, `--version`, and real
+CLI loopback smoke results recorded in the PR.
