@@ -6,8 +6,12 @@
   reliability & honesty, polish): done; shipped in v3.1.0 (v3.1.1
   closed-port patch on top).
 - **Audit-2 Phases E–H** (security hardening, detection correctness,
-  reliability, packaging): done; ship in v3.2.0. See
+  reliability, packaging): done; shipped in v3.2.0. See
   `docs/REVIEW_FIXES.md` and `CHANGELOG.md`.
+- **Audit-3 Phases I, K, L** (TLS pinning + final-endpoint
+  assessment, report streaming, sample report/screenshot
+  regeneration): done; see `docs/REVIEW_FIXES.md` and
+  `CHANGELOG.md`.
 
 ## Deferred items
 
@@ -32,6 +36,7 @@
   inventory-proportional state.
 - **Package restructure / PyPI publication**: install is from GitHub
   (`pipx`/`pip` with a version tag) until then.
-- **Sample report and screenshot regeneration**: `docs/sample-report.html`
-  and `docs/report-screenshot.png` predate the Risk Index rename and
-  later report wording; regenerate from a current loopback scan.
+- **Active web testing (DAST)**: web coverage is static/configuration
+  only (headers, TLS configuration, Server disclosure); SQL
+  injection, XSS, authentication bypass, SSRF, file upload, business
+  logic and API/DAST active exploitation are not tested.

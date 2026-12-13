@@ -755,7 +755,7 @@ html, body {
                         </div>
                         <div class="meta-item">
                             <span class="meta-label">Date:</span>
-                            <span class="meta-value">2026-12-12</span>
+                            <span class="meta-value">2026-12-13</span>
                         </div>
                         <div class="meta-item">
                             <span class="meta-label">Scan ID:</span>
@@ -778,7 +778,23 @@ html, body {
         <section class="ports-details">
             <h2 class="section-title">Scope</h2>
             
-            <p class="no-traffic-text">Scope not recorded for this scan.</p>
+            <table class="traffic-table">
+                <tbody>
+                    <tr><th>Target</th><td>127.0.0.1</td></tr>
+                    <tr><th>Excluded</th><td>none</td></tr>
+                    <tr><th>Max hosts</th><td>unlimited</td></tr>
+                    <tr><th>Rate</th><td>unlimited</td></tr>
+                    <tr><th>Discovery</th><td>On</td></tr>
+                    <tr><th>Offline mode</th><td>Yes</td></tr>
+                    <tr><th>Credentialed</th><td>No</td></tr>
+                    <tr><th>Authorization attested</th><td>No</td></tr>
+                    <tr><th>Insecure options used</th><td>None</td></tr>
+                    <tr><th>Network ports</th><td>18443, 18080, 10022</td></tr>
+                    <tr><th>Force (oversized range/workload allowed)</th><td>No</td></tr>
+                    <tr><th>Resolved addresses (pinned)</th><td>n/a</td></tr>
+                    <tr><th>DNS timeout (s)</th><td>2.0</td></tr>
+                </tbody>
+            </table>
             
         </section>
 
@@ -787,16 +803,17 @@ html, body {
             <!-- Risk Assessment Box -->
             <div class="risk-assessment">
                 <div class="risk-badge-container">
-                    <div class="risk-badge low">B</div>
+                    <div class="risk-badge high">D</div>
                     <div>
                         <div class="risk-level">Risk Level</div>
                         <div class="risk-gauge">
                             <div class="gauge-track">
-                                <div class="gauge-fill" style="width: 25%;"></div>
+                                <div class="gauge-fill" style="width: 63%;"></div>
                             </div>
-                            <div class="gauge-label">Risk Score: 25/100</div>
-                            <div class="gauge-label completeness">Coverage (complete): 1 probed, 1 alive; host scans 1/1 succeeded (0 failed, 0 skipped); web assessments 1/1 succeeded (0 failed, 0 skipped); 0 skipped/not-testable; completeness 100% of attempted assessments (offline CVE mode). The risk score is unchanged by failures and covers only what was actually assessed.</div>
-                            <div class="gauge-label">Port-exposure findings (source: exposure): 1 of 4 total (Critical 0, High 1, Medium 0, Low 0, Info 0). Exposure means the port was reachable; protocol configuration was not verified.</div>
+                            <div class="gauge-label">Risk Index (heuristic): 63/100</div>
+                            <div class="gauge-label">Risk Index (heuristic): min(100, int(1.5 x weighted findings)) with weights CRITICAL 15, HIGH 8, MEDIUM 4, LOW 1, INFO 0.5 per finding. It is a triage heuristic over the findings that ran, not a measured probability or loss expectancy; online CVE matches are excluded. Grade: A &lt;20, B 20-39, C 40-59, D 60-79, F &gt;=80.</div>
+                            <div class="gauge-label completeness">Coverage (complete): 1 probed, 1 alive; host scans 1/1 succeeded (0 failed, 0 skipped); web assessments 2/2 succeeded (0 failed, 0 skipped); 0 skipped/not-testable; completeness 100% of attempted assessments (offline CVE mode). The Risk Index (heuristic) is unchanged by failures and covers only what was actually assessed.</div>
+                            <div class="gauge-label">Port-exposure findings (source: exposure): 0 of 14 total (Critical 0, High 0, Medium 0, Low 0, Info 0). Exposure means the port was reachable; protocol configuration was not verified.</div>
                         </div>
                     </div>
                 </div>
@@ -824,7 +841,7 @@ html, body {
                 <div class="kpi-divider"></div>
                 <div class="kpi-item">
                     <div class="kpi-icon vulns">⚠️</div>
-                    <div class="kpi-value">4</div>
+                    <div class="kpi-value">14</div>
                     <div class="kpi-label">Total Vulnerabilities</div>
                 </div>
                 <div class="kpi-divider"></div>
@@ -836,7 +853,7 @@ html, body {
                 <div class="kpi-divider"></div>
                 <div class="kpi-item">
                     <div class="kpi-icon duration">⏱</div>
-                    <div class="kpi-value">00:00</div>
+                    <div class="kpi-value">00:05</div>
                     <div class="kpi-label">Scan Duration</div>
                 </div>
             </div>
@@ -860,7 +877,7 @@ html, body {
                     <tbody>
                         
                         <tr>
-                            <td>22</td>
+                            <td>10022</td>
                             <td>TCP</td>
                             <td>SSH</td>
                             <td>Open</td>
@@ -868,17 +885,17 @@ html, body {
                         </tr>
                         
                         <tr>
-                            <td>445</td>
+                            <td>18080</td>
                             <td>TCP</td>
-                            <td>SMB</td>
+                            <td>unknown</td>
                             <td>Open</td>
                             <td>127.0.0.1</td>
                         </tr>
                         
                         <tr>
-                            <td>8080</td>
+                            <td>18443</td>
                             <td>TCP</td>
-                            <td>HTTP</td>
+                            <td>unknown</td>
                             <td>Open</td>
                             <td>127.0.0.1</td>
                         </tr>
@@ -897,18 +914,18 @@ html, body {
                 
                 <div class="finding-card">
                     <div class="finding-header">
-                        <h3 class="finding-title">SMB Exposure</h3>
+                        <h3 class="finding-title">SSL Certificate Expired</h3>
                         <div class="finding-meta">
                             <span class="severity-tag high">HIGH</span>
                         </div>
                     </div>
                     <div class="finding-body">
-                        <p>SMB (Server Message Block) service is exposed, which is often targeted by ransomware and lateral movement attacks. Exposure only: the port was reachable; protocol configuration (for example SMB dialect or RDP NLA) was not verified.</p>
-                        <p><strong>Remediation:</strong> Block SMB (port 445) from untrusted networks and ensure SMBv1 is disabled. Use a firewall to restrict access to trusted networks only.</p>
+                        <p>SSL certificate has expired and is no longer valid. (certificate expired on 2026-12-08, 5 days ago).</p>
+                        <p><strong>Remediation:</strong> Renew the SSL certificate immediately.</p>
                         <p><strong>Affected targets (1):</strong></p>
                         <ul class="target-list">
                             
-                            <li>127.0.0.1:445</li>
+                            <li>127.0.0.1:18443</li>
                             
                             
                         </ul>
@@ -928,7 +945,7 @@ html, body {
                         <p><strong>Affected targets (1):</strong></p>
                         <ul class="target-list">
                             
-                            <li>127.0.0.1:22</li>
+                            <li>127.0.0.1:10022</li>
                             
                             
                         </ul>
@@ -937,18 +954,20 @@ html, body {
                 
                 <div class="finding-card">
                     <div class="finding-header">
-                        <h3 class="finding-title">Missing HSTS Header</h3>
+                        <h3 class="finding-title">Content-Security-Policy</h3>
                         <div class="finding-meta">
                             <span class="severity-tag medium">MEDIUM</span>
                         </div>
                     </div>
                     <div class="finding-body">
-                        <p>Strict-Transport-Security header is missing.</p>
-                        <p><strong>Remediation:</strong> Add Strict-Transport-Security with a long max-age.</p>
-                        <p><strong>Affected targets (1):</strong></p>
+                        <p>Content-Security-Policy header is missing. CSP is a defense-in-depth control against cross-site scripting (XSS) and other code injection attacks; its absence alone does not prove an exploitable vulnerability.</p>
+                        <p><strong>Remediation:</strong> Implement a Content Security Policy to restrict the sources of content that can be loaded on your web pages.</p>
+                        <p><strong>Affected targets (2):</strong></p>
                         <ul class="target-list">
                             
-                            <li>127.0.0.1:8080</li>
+                            <li>127.0.0.1:18080</li>
+                            
+                            <li>127.0.0.1:18443</li>
                             
                             
                         </ul>
@@ -957,18 +976,126 @@ html, body {
                 
                 <div class="finding-card">
                     <div class="finding-header">
-                        <h3 class="finding-title">Server Version Disclosure</h3>
+                        <h3 class="finding-title">Self-Signed SSL Certificate</h3>
+                        <div class="finding-meta">
+                            <span class="severity-tag medium">MEDIUM</span>
+                        </div>
+                    </div>
+                    <div class="finding-body">
+                        <p>The SSL certificate is self-signed (issuer equals subject and the signature verifies with the certificate&#39;s own key), which is not trusted by browsers. (certificate expired on 2026-12-08, 5 days ago).</p>
+                        <p><strong>Remediation:</strong> Replace the self-signed certificate with one from a trusted Certificate Authority.</p>
+                        <p><strong>Affected targets (1):</strong></p>
+                        <ul class="target-list">
+                            
+                            <li>127.0.0.1:18443</li>
+                            
+                            
+                        </ul>
+                    </div>
+                </div>
+                
+                <div class="finding-card">
+                    <div class="finding-header">
+                        <h3 class="finding-title">Strict-Transport-Security</h3>
+                        <div class="finding-meta">
+                            <span class="severity-tag medium">MEDIUM</span>
+                        </div>
+                    </div>
+                    <div class="finding-body">
+                        <p>HTTP Strict Transport Security (HSTS) is not set, which could allow SSL stripping attacks.</p>
+                        <p><strong>Remediation:</strong> Configure your web server to include the Strict-Transport-Security header with a max-age of at least 31536000 seconds (1 year).</p>
+                        <p><strong>Affected targets (1):</strong></p>
+                        <ul class="target-list">
+                            
+                            <li>127.0.0.1:18443</li>
+                            
+                            
+                        </ul>
+                    </div>
+                </div>
+                
+                <div class="finding-card">
+                    <div class="finding-header">
+                        <h3 class="finding-title">X-Frame-Options</h3>
+                        <div class="finding-meta">
+                            <span class="severity-tag medium">MEDIUM</span>
+                        </div>
+                    </div>
+                    <div class="finding-body">
+                        <p>X-Frame-Options header is missing, which could allow clickjacking attacks.</p>
+                        <p><strong>Remediation:</strong> Configure your web server to include the X-Frame-Options header with value DENY or SAMEORIGIN.</p>
+                        <p><strong>Affected targets (2):</strong></p>
+                        <ul class="target-list">
+                            
+                            <li>127.0.0.1:18080</li>
+                            
+                            <li>127.0.0.1:18443</li>
+                            
+                            
+                        </ul>
+                    </div>
+                </div>
+                
+                <div class="finding-card">
+                    <div class="finding-header">
+                        <h3 class="finding-title">Referrer-Policy</h3>
                         <div class="finding-meta">
                             <span class="severity-tag low">LOW</span>
                         </div>
                     </div>
                     <div class="finding-body">
-                        <p>Server header discloses nginx/1.18.0.</p>
-                        <p><strong>Remediation:</strong> Suppress version details in the Server header.</p>
-                        <p><strong>Affected targets (1):</strong></p>
+                        <p>Referrer-Policy header is missing, which can leak full URLs to other origins in the Referer header.</p>
+                        <p><strong>Remediation:</strong> Configure your web server to include the Referrer-Policy header, e.g. strict-origin-when-cross-origin or no-referrer.</p>
+                        <p><strong>Affected targets (2):</strong></p>
                         <ul class="target-list">
                             
-                            <li>127.0.0.1:8080</li>
+                            <li>127.0.0.1:18080</li>
+                            
+                            <li>127.0.0.1:18443</li>
+                            
+                            
+                        </ul>
+                    </div>
+                </div>
+                
+                <div class="finding-card">
+                    <div class="finding-header">
+                        <h3 class="finding-title">Server</h3>
+                        <div class="finding-meta">
+                            <span class="severity-tag low">LOW</span>
+                        </div>
+                    </div>
+                    <div class="finding-body">
+                        <p>Server header reveals potentially sensitive information about the web server technology and version.</p>
+                        <p><strong>Remediation:</strong> Configure your web server to remove or obfuscate the Server header.</p>
+                        <p><strong>Affected targets (2):</strong></p>
+                        <ul class="target-list">
+                            
+                            <li>127.0.0.1:18080</li>
+                            
+                            <li>127.0.0.1:18443</li>
+                            
+                            
+                        </ul>
+                    </div>
+                </div>
+                
+                <div class="finding-card">
+                    <div class="finding-header">
+                        <h3 class="finding-title">X-Content-Type-Options</h3>
+                        <div class="finding-meta">
+                            <span class="severity-tag low">LOW</span>
+                        </div>
+                    </div>
+                    <div class="finding-body">
+                        <p>X-Content-Type-Options header is missing, which could lead to MIME type sniffing attacks.</p>
+                        <p><strong>Remediation:</strong> Configure your web server to include the X-Content-Type-Options header with value nosniff.</p>
+                        <p><strong>Affected targets (2):</strong></p>
+                        <ul class="target-list">
+                            
+                            <li>127.0.0.1:18080</li>
+                            
+                            <li>127.0.0.1:18443</li>
                             
                             
                         </ul>
@@ -1020,7 +1147,8 @@ html, body {
         <section class="cve-details">
             <h2 class="section-title">Online CVE Findings (CIRCL)</h2>
             <p class="no-traffic-text">Product and version matches resolved online against the CIRCL Vulnerability-Lookup API. This is an additional layer; the offline signature mapping above remains authoritative.</p>
-            <p class="no-traffic-text">Online CVE matches are shown for context and are not included in the risk score or vulnerability totals. The Online CVEs KPI counts confirmed version matches only; product-only matches are informational (the record carried no machine-readable version data) and are counted separately.</p>
+            <p class="no-traffic-text">Online enrichment sources: CIRCL disabled, KEV disabled, EPSS disabled.</p>
+            <p class="no-traffic-text">Online CVE matches are shown for context and are not included in the Risk Index (heuristic) or vulnerability totals. The Online CVEs KPI counts confirmed version matches only; product-only matches are informational (the record carried no machine-readable version data) and are counted separately.</p>
             
             <div class="no-traffic-container">
                 <p class="no-traffic-text"><strong>Offline mode.</strong> Online CVE/KEV/EPSS sources were not queried for this scan (the v3.0.0 default), so no banner data left the machine. Findings above come from the local signature database only; absence of online findings is not a clean result. Pass --online to enable enrichment.</p>
@@ -1041,10 +1169,10 @@ html, body {
                 <div class="finding-card">
                     <!-- Header Bar per Finding -->
                     <div class="finding-header">
-                        <h3 class="finding-title">Missing HSTS Header</h3>
+                        <h3 class="finding-title">SSL Certificate Expired on Port 18443/HTTPS</h3>
                         <div class="finding-meta">
-                            <span class="severity-tag medium">MEDIUM</span>
-                            <span class="finding-target">127.0.0.1:8080/TCP</span>
+                            <span class="severity-tag high">High</span>
+                            <span class="finding-target">127.0.0.1:18443/HTTPS</span>
                         </div>
                     </div>
                     <div class="finding-body">
@@ -1052,13 +1180,56 @@ html, body {
                         <div class="finding-details">
                             <div class="detail-column left">
                                 <h4>Vulnerability Overview</h4>
-                                <p>Strict-Transport-Security header is missing.</p>
+                                <p>SSL certificate has expired and is no longer valid. (certificate expired on 2026-12-08, 5 days ago).</p>
                                 <h4>Impact</h4>
                                 <p>This vulnerability could allow an attacker to compromise the confidentiality, integrity, or availability of the affected system.</p>
                             </div>
                             <div class="detail-column right">
                                 <h4>Technical Remediation</h4>
-                                <p>Add Strict-Transport-Security with a long max-age.</p>
+                                <p>Renew the SSL certificate immediately.</p>
+                                <h4>Actionable Steps</h4>
+                                <ol class="action-steps">
+                                    <li>Validate the finding through verification testing</li>
+                                    <li>Implement the recommended remediation steps</li>
+                                    <li>Perform rescan to confirm vulnerability resolution</li>
+                                    <li>Document resolution and update asset inventory</li>
+                                    <li>Schedule follow-up assessment within 90 days</li>
+                                </ol>
+                            </div>
+                        </div>
+                        <!-- Remediation Callout -->
+                        <div class="remediation-callout">
+                            <div class="callout-title">Remediation Priority & SLA</div>
+                            <div class="callout-text">
+                                
+                                <strong>High Priority (72-hour SLA)</strong>: Significant risk requiring resolution within 3 business days to maintain security posture.
+                                
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="finding-card">
+                    <!-- Header Bar per Finding -->
+                    <div class="finding-header">
+                        <h3 class="finding-title">X-Frame-Options on Port 18080/HTTP</h3>
+                        <div class="finding-meta">
+                            <span class="severity-tag medium">Medium</span>
+                            <span class="finding-target">127.0.0.1:18080/HTTP</span>
+                        </div>
+                    </div>
+                    <div class="finding-body">
+                        <!-- Finding Detail Grid -->
+                        <div class="finding-details">
+                            <div class="detail-column left">
+                                <h4>Vulnerability Overview</h4>
+                                <p>X-Frame-Options header is missing, which could allow clickjacking attacks.</p>
+                                <h4>Impact</h4>
+                                <p>This vulnerability could allow an attacker to compromise the confidentiality, integrity, or availability of the affected system.</p>
+                            </div>
+                            <div class="detail-column right">
+                                <h4>Technical Remediation</h4>
+                                <p>Configure your web server to include the X-Frame-Options header with value DENY or SAMEORIGIN.</p>
                                 <h4>Actionable Steps</h4>
                                 <ol class="action-steps">
                                     <li>Validate the finding through verification testing</li>
@@ -1084,10 +1255,10 @@ html, body {
                 <div class="finding-card">
                     <!-- Header Bar per Finding -->
                     <div class="finding-header">
-                        <h3 class="finding-title">Server Version Disclosure</h3>
+                        <h3 class="finding-title">Content-Security-Policy on Port 18080/HTTP</h3>
                         <div class="finding-meta">
-                            <span class="severity-tag low">LOW</span>
-                            <span class="finding-target">127.0.0.1:8080/TCP</span>
+                            <span class="severity-tag medium">Medium</span>
+                            <span class="finding-target">127.0.0.1:18080/HTTP</span>
                         </div>
                     </div>
                     <div class="finding-body">
@@ -1095,13 +1266,443 @@ html, body {
                         <div class="finding-details">
                             <div class="detail-column left">
                                 <h4>Vulnerability Overview</h4>
-                                <p>Server header discloses nginx/1.18.0.</p>
+                                <p>Content-Security-Policy header is missing. CSP is a defense-in-depth control against cross-site scripting (XSS) and other code injection attacks; its absence alone does not prove an exploitable vulnerability.</p>
                                 <h4>Impact</h4>
                                 <p>This vulnerability could allow an attacker to compromise the confidentiality, integrity, or availability of the affected system.</p>
                             </div>
                             <div class="detail-column right">
                                 <h4>Technical Remediation</h4>
-                                <p>Suppress version details in the Server header.</p>
+                                <p>Implement a Content Security Policy to restrict the sources of content that can be loaded on your web pages.</p>
+                                <h4>Actionable Steps</h4>
+                                <ol class="action-steps">
+                                    <li>Validate the finding through verification testing</li>
+                                    <li>Implement the recommended remediation steps</li>
+                                    <li>Perform rescan to confirm vulnerability resolution</li>
+                                    <li>Document resolution and update asset inventory</li>
+                                    <li>Schedule follow-up assessment within 90 days</li>
+                                </ol>
+                            </div>
+                        </div>
+                        <!-- Remediation Callout -->
+                        <div class="remediation-callout">
+                            <div class="callout-title">Remediation Priority & SLA</div>
+                            <div class="callout-text">
+                                
+                                <strong>Medium Priority (30-day SLA)</strong>: Moderate risk requiring resolution within standard patch cycle (30 days).
+                                
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="finding-card">
+                    <!-- Header Bar per Finding -->
+                    <div class="finding-header">
+                        <h3 class="finding-title">Strict-Transport-Security on Port 18443/HTTPS</h3>
+                        <div class="finding-meta">
+                            <span class="severity-tag medium">Medium</span>
+                            <span class="finding-target">127.0.0.1:18443/HTTPS</span>
+                        </div>
+                    </div>
+                    <div class="finding-body">
+                        <!-- Finding Detail Grid -->
+                        <div class="finding-details">
+                            <div class="detail-column left">
+                                <h4>Vulnerability Overview</h4>
+                                <p>HTTP Strict Transport Security (HSTS) is not set, which could allow SSL stripping attacks.</p>
+                                <h4>Impact</h4>
+                                <p>This vulnerability could allow an attacker to compromise the confidentiality, integrity, or availability of the affected system.</p>
+                            </div>
+                            <div class="detail-column right">
+                                <h4>Technical Remediation</h4>
+                                <p>Configure your web server to include the Strict-Transport-Security header with a max-age of at least 31536000 seconds (1 year).</p>
+                                <h4>Actionable Steps</h4>
+                                <ol class="action-steps">
+                                    <li>Validate the finding through verification testing</li>
+                                    <li>Implement the recommended remediation steps</li>
+                                    <li>Perform rescan to confirm vulnerability resolution</li>
+                                    <li>Document resolution and update asset inventory</li>
+                                    <li>Schedule follow-up assessment within 90 days</li>
+                                </ol>
+                            </div>
+                        </div>
+                        <!-- Remediation Callout -->
+                        <div class="remediation-callout">
+                            <div class="callout-title">Remediation Priority & SLA</div>
+                            <div class="callout-text">
+                                
+                                <strong>Medium Priority (30-day SLA)</strong>: Moderate risk requiring resolution within standard patch cycle (30 days).
+                                
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="finding-card">
+                    <!-- Header Bar per Finding -->
+                    <div class="finding-header">
+                        <h3 class="finding-title">X-Frame-Options on Port 18443/HTTPS</h3>
+                        <div class="finding-meta">
+                            <span class="severity-tag medium">Medium</span>
+                            <span class="finding-target">127.0.0.1:18443/HTTPS</span>
+                        </div>
+                    </div>
+                    <div class="finding-body">
+                        <!-- Finding Detail Grid -->
+                        <div class="finding-details">
+                            <div class="detail-column left">
+                                <h4>Vulnerability Overview</h4>
+                                <p>X-Frame-Options header is missing, which could allow clickjacking attacks.</p>
+                                <h4>Impact</h4>
+                                <p>This vulnerability could allow an attacker to compromise the confidentiality, integrity, or availability of the affected system.</p>
+                            </div>
+                            <div class="detail-column right">
+                                <h4>Technical Remediation</h4>
+                                <p>Configure your web server to include the X-Frame-Options header with value DENY or SAMEORIGIN.</p>
+                                <h4>Actionable Steps</h4>
+                                <ol class="action-steps">
+                                    <li>Validate the finding through verification testing</li>
+                                    <li>Implement the recommended remediation steps</li>
+                                    <li>Perform rescan to confirm vulnerability resolution</li>
+                                    <li>Document resolution and update asset inventory</li>
+                                    <li>Schedule follow-up assessment within 90 days</li>
+                                </ol>
+                            </div>
+                        </div>
+                        <!-- Remediation Callout -->
+                        <div class="remediation-callout">
+                            <div class="callout-title">Remediation Priority & SLA</div>
+                            <div class="callout-text">
+                                
+                                <strong>Medium Priority (30-day SLA)</strong>: Moderate risk requiring resolution within standard patch cycle (30 days).
+                                
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="finding-card">
+                    <!-- Header Bar per Finding -->
+                    <div class="finding-header">
+                        <h3 class="finding-title">Content-Security-Policy on Port 18443/HTTPS</h3>
+                        <div class="finding-meta">
+                            <span class="severity-tag medium">Medium</span>
+                            <span class="finding-target">127.0.0.1:18443/HTTPS</span>
+                        </div>
+                    </div>
+                    <div class="finding-body">
+                        <!-- Finding Detail Grid -->
+                        <div class="finding-details">
+                            <div class="detail-column left">
+                                <h4>Vulnerability Overview</h4>
+                                <p>Content-Security-Policy header is missing. CSP is a defense-in-depth control against cross-site scripting (XSS) and other code injection attacks; its absence alone does not prove an exploitable vulnerability.</p>
+                                <h4>Impact</h4>
+                                <p>This vulnerability could allow an attacker to compromise the confidentiality, integrity, or availability of the affected system.</p>
+                            </div>
+                            <div class="detail-column right">
+                                <h4>Technical Remediation</h4>
+                                <p>Implement a Content Security Policy to restrict the sources of content that can be loaded on your web pages.</p>
+                                <h4>Actionable Steps</h4>
+                                <ol class="action-steps">
+                                    <li>Validate the finding through verification testing</li>
+                                    <li>Implement the recommended remediation steps</li>
+                                    <li>Perform rescan to confirm vulnerability resolution</li>
+                                    <li>Document resolution and update asset inventory</li>
+                                    <li>Schedule follow-up assessment within 90 days</li>
+                                </ol>
+                            </div>
+                        </div>
+                        <!-- Remediation Callout -->
+                        <div class="remediation-callout">
+                            <div class="callout-title">Remediation Priority & SLA</div>
+                            <div class="callout-text">
+                                
+                                <strong>Medium Priority (30-day SLA)</strong>: Moderate risk requiring resolution within standard patch cycle (30 days).
+                                
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="finding-card">
+                    <!-- Header Bar per Finding -->
+                    <div class="finding-header">
+                        <h3 class="finding-title">Self-Signed SSL Certificate on Port 18443/HTTPS</h3>
+                        <div class="finding-meta">
+                            <span class="severity-tag medium">Medium</span>
+                            <span class="finding-target">127.0.0.1:18443/HTTPS</span>
+                        </div>
+                    </div>
+                    <div class="finding-body">
+                        <!-- Finding Detail Grid -->
+                        <div class="finding-details">
+                            <div class="detail-column left">
+                                <h4>Vulnerability Overview</h4>
+                                <p>The SSL certificate is self-signed (issuer equals subject and the signature verifies with the certificate&#39;s own key), which is not trusted by browsers. (certificate expired on 2026-12-08, 5 days ago).</p>
+                                <h4>Impact</h4>
+                                <p>This vulnerability could allow an attacker to compromise the confidentiality, integrity, or availability of the affected system.</p>
+                            </div>
+                            <div class="detail-column right">
+                                <h4>Technical Remediation</h4>
+                                <p>Replace the self-signed certificate with one from a trusted Certificate Authority.</p>
+                                <h4>Actionable Steps</h4>
+                                <ol class="action-steps">
+                                    <li>Validate the finding through verification testing</li>
+                                    <li>Implement the recommended remediation steps</li>
+                                    <li>Perform rescan to confirm vulnerability resolution</li>
+                                    <li>Document resolution and update asset inventory</li>
+                                    <li>Schedule follow-up assessment within 90 days</li>
+                                </ol>
+                            </div>
+                        </div>
+                        <!-- Remediation Callout -->
+                        <div class="remediation-callout">
+                            <div class="callout-title">Remediation Priority & SLA</div>
+                            <div class="callout-text">
+                                
+                                <strong>Medium Priority (30-day SLA)</strong>: Moderate risk requiring resolution within standard patch cycle (30 days).
+                                
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="finding-card">
+                    <!-- Header Bar per Finding -->
+                    <div class="finding-header">
+                        <h3 class="finding-title">X-Content-Type-Options on Port 18080/HTTP</h3>
+                        <div class="finding-meta">
+                            <span class="severity-tag low">Low</span>
+                            <span class="finding-target">127.0.0.1:18080/HTTP</span>
+                        </div>
+                    </div>
+                    <div class="finding-body">
+                        <!-- Finding Detail Grid -->
+                        <div class="finding-details">
+                            <div class="detail-column left">
+                                <h4>Vulnerability Overview</h4>
+                                <p>X-Content-Type-Options header is missing, which could lead to MIME type sniffing attacks.</p>
+                                <h4>Impact</h4>
+                                <p>This vulnerability could allow an attacker to compromise the confidentiality, integrity, or availability of the affected system.</p>
+                            </div>
+                            <div class="detail-column right">
+                                <h4>Technical Remediation</h4>
+                                <p>Configure your web server to include the X-Content-Type-Options header with value nosniff.</p>
+                                <h4>Actionable Steps</h4>
+                                <ol class="action-steps">
+                                    <li>Validate the finding through verification testing</li>
+                                    <li>Implement the recommended remediation steps</li>
+                                    <li>Perform rescan to confirm vulnerability resolution</li>
+                                    <li>Document resolution and update asset inventory</li>
+                                    <li>Schedule follow-up assessment within 90 days</li>
+                                </ol>
+                            </div>
+                        </div>
+                        <!-- Remediation Callout -->
+                        <div class="remediation-callout">
+                            <div class="callout-title">Remediation Priority & SLA</div>
+                            <div class="callout-text">
+                                
+                                <strong>Low Priority (90-day SLA)</strong>: Low risk requiring resolution during next maintenance window or quarterly review.
+                                
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="finding-card">
+                    <!-- Header Bar per Finding -->
+                    <div class="finding-header">
+                        <h3 class="finding-title">Referrer-Policy on Port 18080/HTTP</h3>
+                        <div class="finding-meta">
+                            <span class="severity-tag low">Low</span>
+                            <span class="finding-target">127.0.0.1:18080/HTTP</span>
+                        </div>
+                    </div>
+                    <div class="finding-body">
+                        <!-- Finding Detail Grid -->
+                        <div class="finding-details">
+                            <div class="detail-column left">
+                                <h4>Vulnerability Overview</h4>
+                                <p>Referrer-Policy header is missing, which can leak full URLs to other origins in the Referer header.</p>
+                                <h4>Impact</h4>
+                                <p>This vulnerability could allow an attacker to compromise the confidentiality, integrity, or availability of the affected system.</p>
+                            </div>
+                            <div class="detail-column right">
+                                <h4>Technical Remediation</h4>
+                                <p>Configure your web server to include the Referrer-Policy header, e.g. strict-origin-when-cross-origin or no-referrer.</p>
+                                <h4>Actionable Steps</h4>
+                                <ol class="action-steps">
+                                    <li>Validate the finding through verification testing</li>
+                                    <li>Implement the recommended remediation steps</li>
+                                    <li>Perform rescan to confirm vulnerability resolution</li>
+                                    <li>Document resolution and update asset inventory</li>
+                                    <li>Schedule follow-up assessment within 90 days</li>
+                                </ol>
+                            </div>
+                        </div>
+                        <!-- Remediation Callout -->
+                        <div class="remediation-callout">
+                            <div class="callout-title">Remediation Priority & SLA</div>
+                            <div class="callout-text">
+                                
+                                <strong>Low Priority (90-day SLA)</strong>: Low risk requiring resolution during next maintenance window or quarterly review.
+                                
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="finding-card">
+                    <!-- Header Bar per Finding -->
+                    <div class="finding-header">
+                        <h3 class="finding-title">Server on Port 18080/HTTP</h3>
+                        <div class="finding-meta">
+                            <span class="severity-tag low">Low</span>
+                            <span class="finding-target">127.0.0.1:18080/HTTP</span>
+                        </div>
+                    </div>
+                    <div class="finding-body">
+                        <!-- Finding Detail Grid -->
+                        <div class="finding-details">
+                            <div class="detail-column left">
+                                <h4>Vulnerability Overview</h4>
+                                <p>Server header reveals potentially sensitive information about the web server technology and version.</p>
+                                <h4>Impact</h4>
+                                <p>This vulnerability could allow an attacker to compromise the confidentiality, integrity, or availability of the affected system.</p>
+                            </div>
+                            <div class="detail-column right">
+                                <h4>Technical Remediation</h4>
+                                <p>Configure your web server to remove or obfuscate the Server header.</p>
+                                <h4>Actionable Steps</h4>
+                                <ol class="action-steps">
+                                    <li>Validate the finding through verification testing</li>
+                                    <li>Implement the recommended remediation steps</li>
+                                    <li>Perform rescan to confirm vulnerability resolution</li>
+                                    <li>Document resolution and update asset inventory</li>
+                                    <li>Schedule follow-up assessment within 90 days</li>
+                                </ol>
+                            </div>
+                        </div>
+                        <!-- Remediation Callout -->
+                        <div class="remediation-callout">
+                            <div class="callout-title">Remediation Priority & SLA</div>
+                            <div class="callout-text">
+                                
+                                <strong>Low Priority (90-day SLA)</strong>: Low risk requiring resolution during next maintenance window or quarterly review.
+                                
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="finding-card">
+                    <!-- Header Bar per Finding -->
+                    <div class="finding-header">
+                        <h3 class="finding-title">X-Content-Type-Options on Port 18443/HTTPS</h3>
+                        <div class="finding-meta">
+                            <span class="severity-tag low">Low</span>
+                            <span class="finding-target">127.0.0.1:18443/HTTPS</span>
+                        </div>
+                    </div>
+                    <div class="finding-body">
+                        <!-- Finding Detail Grid -->
+                        <div class="finding-details">
+                            <div class="detail-column left">
+                                <h4>Vulnerability Overview</h4>
+                                <p>X-Content-Type-Options header is missing, which could lead to MIME type sniffing attacks.</p>
+                                <h4>Impact</h4>
+                                <p>This vulnerability could allow an attacker to compromise the confidentiality, integrity, or availability of the affected system.</p>
+                            </div>
+                            <div class="detail-column right">
+                                <h4>Technical Remediation</h4>
+                                <p>Configure your web server to include the X-Content-Type-Options header with value nosniff.</p>
+                                <h4>Actionable Steps</h4>
+                                <ol class="action-steps">
+                                    <li>Validate the finding through verification testing</li>
+                                    <li>Implement the recommended remediation steps</li>
+                                    <li>Perform rescan to confirm vulnerability resolution</li>
+                                    <li>Document resolution and update asset inventory</li>
+                                    <li>Schedule follow-up assessment within 90 days</li>
+                                </ol>
+                            </div>
+                        </div>
+                        <!-- Remediation Callout -->
+                        <div class="remediation-callout">
+                            <div class="callout-title">Remediation Priority & SLA</div>
+                            <div class="callout-text">
+                                
+                                <strong>Low Priority (90-day SLA)</strong>: Low risk requiring resolution during next maintenance window or quarterly review.
+                                
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="finding-card">
+                    <!-- Header Bar per Finding -->
+                    <div class="finding-header">
+                        <h3 class="finding-title">Referrer-Policy on Port 18443/HTTPS</h3>
+                        <div class="finding-meta">
+                            <span class="severity-tag low">Low</span>
+                            <span class="finding-target">127.0.0.1:18443/HTTPS</span>
+                        </div>
+                    </div>
+                    <div class="finding-body">
+                        <!-- Finding Detail Grid -->
+                        <div class="finding-details">
+                            <div class="detail-column left">
+                                <h4>Vulnerability Overview</h4>
+                                <p>Referrer-Policy header is missing, which can leak full URLs to other origins in the Referer header.</p>
+                                <h4>Impact</h4>
+                                <p>This vulnerability could allow an attacker to compromise the confidentiality, integrity, or availability of the affected system.</p>
+                            </div>
+                            <div class="detail-column right">
+                                <h4>Technical Remediation</h4>
+                                <p>Configure your web server to include the Referrer-Policy header, e.g. strict-origin-when-cross-origin or no-referrer.</p>
+                                <h4>Actionable Steps</h4>
+                                <ol class="action-steps">
+                                    <li>Validate the finding through verification testing</li>
+                                    <li>Implement the recommended remediation steps</li>
+                                    <li>Perform rescan to confirm vulnerability resolution</li>
+                                    <li>Document resolution and update asset inventory</li>
+                                    <li>Schedule follow-up assessment within 90 days</li>
+                                </ol>
+                            </div>
+                        </div>
+                        <!-- Remediation Callout -->
+                        <div class="remediation-callout">
+                            <div class="callout-title">Remediation Priority & SLA</div>
+                            <div class="callout-text">
+                                
+                                <strong>Low Priority (90-day SLA)</strong>: Low risk requiring resolution during next maintenance window or quarterly review.
+                                
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="finding-card">
+                    <!-- Header Bar per Finding -->
+                    <div class="finding-header">
+                        <h3 class="finding-title">Server on Port 18443/HTTPS</h3>
+                        <div class="finding-meta">
+                            <span class="severity-tag low">Low</span>
+                            <span class="finding-target">127.0.0.1:18443/HTTPS</span>
+                        </div>
+                    </div>
+                    <div class="finding-body">
+                        <!-- Finding Detail Grid -->
+                        <div class="finding-details">
+                            <div class="detail-column left">
+                                <h4>Vulnerability Overview</h4>
+                                <p>Server header reveals potentially sensitive information about the web server technology and version.</p>
+                                <h4>Impact</h4>
+                                <p>This vulnerability could allow an attacker to compromise the confidentiality, integrity, or availability of the affected system.</p>
+                            </div>
+                            <div class="detail-column right">
+                                <h4>Technical Remediation</h4>
+                                <p>Configure your web server to remove or obfuscate the Server header.</p>
                                 <h4>Actionable Steps</h4>
                                 <ol class="action-steps">
                                     <li>Validate the finding through verification testing</li>
@@ -1135,6 +1736,18 @@ html, body {
             <p class="no-traffic-text">These checks could not run or were not performed. Missing findings for them are not evidence that the hosts are secure.</p>
             <ul class="limitations-list">
                 
+                <li>Cipher group 3DES is not testable on this machine.</li>
+                
+                <li>Cipher group DES is not testable on this machine.</li>
+                
+                <li>Cipher group EXPORT is not testable on this machine.</li>
+                
+                <li>Cipher group RC4 is not testable on this machine.</li>
+                
+                <li>Online CVE/KEV/EPSS sources were not queried (offline default); pass --online to enable them. Absence of online findings is not a clean result.</li>
+                
+                <li>SSLv3 and TLS 1.3 cipher suites are not tested.</li>
+                
                 <li>Web coverage is static/configuration only (security headers, TLS certificate/protocol/cipher configuration, Server disclosure). Not tested: SQL injection, XSS, authentication bypass, SSRF, file upload, business logic, and API/DAST active exploitation.</li>
                 
             </ul>
@@ -1145,14 +1758,159 @@ html, body {
         <section class="traffic-details">
             <h2 class="section-title">Active Traffic & Socket Mapping</h2>
             
-            <div class="no-traffic-container">
-                <div class="no-traffic-icon">⚠️</div>
-                <p class="no-traffic-title">Connection Mapping Unavailable</p>
-                <p class="no-traffic-text">
-                    
-                        No active connections detected.
-                    
-                </p>
+            <div class="traffic-container">
+                <table class="traffic-table">
+                    <thead>
+                        <tr>
+                            <th>Host</th>
+                            <th>Local Address</th>
+                            <th>Remote Address</th>
+                            <th>Classification</th>
+                            <th>Process ID</th>
+                            <th>Process Name</th>
+                            <th>Status</th>
+                            <th>Timestamp</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        
+                        <tr>
+                            <td>127.0.0.1</td>
+                            <td>127.0.0.1:38056</td>
+                            <td>127.0.0.1:39989</td>
+                            <td>
+                                <span class="classification-lan">
+                                    LAN
+                                </span>
+                            </td>
+                            <td>N/A</td>
+                            <td>Unknown</td>
+                            <td>TIME_WAIT</td>
+                            <td>2026-12-13T07:02:39.172997+00:00</td>
+                        </tr>
+                        
+                        <tr>
+                            <td>127.0.0.1</td>
+                            <td>127.0.0.1:38070</td>
+                            <td>127.0.0.1:39989</td>
+                            <td>
+                                <span class="classification-lan">
+                                    LAN
+                                </span>
+                            </td>
+                            <td>N/A</td>
+                            <td>Unknown</td>
+                            <td>TIME_WAIT</td>
+                            <td>2026-12-13T07:02:39.172997+00:00</td>
+                        </tr>
+                        
+                        <tr>
+                            <td>127.0.0.1</td>
+                            <td>127.0.0.1:18080</td>
+                            <td>N/A</td>
+                            <td>
+                                <span class="classification-n-a">
+                                    N/A
+                                </span>
+                            </td>
+                            <td>12486</td>
+                            <td>python</td>
+                            <td>LISTEN</td>
+                            <td>2026-12-13T07:02:39.172997+00:00</td>
+                        </tr>
+                        
+                        <tr>
+                            <td>127.0.0.1</td>
+                            <td>127.0.0.1:18443</td>
+                            <td>N/A</td>
+                            <td>
+                                <span class="classification-n-a">
+                                    N/A
+                                </span>
+                            </td>
+                            <td>12486</td>
+                            <td>python</td>
+                            <td>LISTEN</td>
+                            <td>2026-12-13T07:02:39.172997+00:00</td>
+                        </tr>
+                        
+                        <tr>
+                            <td>127.0.0.1</td>
+                            <td>127.0.0.1:39989</td>
+                            <td>127.0.0.1:38072</td>
+                            <td>
+                                <span class="classification-lan">
+                                    LAN
+                                </span>
+                            </td>
+                            <td>N/A</td>
+                            <td>Unknown</td>
+                            <td>TIME_WAIT</td>
+                            <td>2026-12-13T07:02:39.172997+00:00</td>
+                        </tr>
+                        
+                        <tr>
+                            <td>127.0.0.1</td>
+                            <td>127.0.0.1:44078</td>
+                            <td>127.0.0.1:18080</td>
+                            <td>
+                                <span class="classification-lan">
+                                    LAN
+                                </span>
+                            </td>
+                            <td>N/A</td>
+                            <td>Unknown</td>
+                            <td>TIME_WAIT</td>
+                            <td>2026-12-13T07:02:39.172997+00:00</td>
+                        </tr>
+                        
+                        <tr>
+                            <td>127.0.0.1</td>
+                            <td>127.0.0.1:46237</td>
+                            <td>127.0.0.1:46900</td>
+                            <td>
+                                <span class="classification-lan">
+                                    LAN
+                                </span>
+                            </td>
+                            <td>N/A</td>
+                            <td>Unknown</td>
+                            <td>TIME_WAIT</td>
+                            <td>2026-12-13T07:02:39.172997+00:00</td>
+                        </tr>
+                        
+                        <tr>
+                            <td>127.0.0.1</td>
+                            <td>127.0.0.1:10022</td>
+                            <td>127.0.0.1:55038</td>
+                            <td>
+                                <span class="classification-lan">
+                                    LAN
+                                </span>
+                            </td>
+                            <td>N/A</td>
+                            <td>Unknown</td>
+                            <td>TIME_WAIT</td>
+                            <td>2026-12-13T07:02:39.172997+00:00</td>
+                        </tr>
+                        
+                        <tr>
+                            <td>127.0.0.1</td>
+                            <td>127.0.0.1:10022</td>
+                            <td>N/A</td>
+                            <td>
+                                <span class="classification-n-a">
+                                    N/A
+                                </span>
+                            </td>
+                            <td>12486</td>
+                            <td>python</td>
+                            <td>LISTEN</td>
+                            <td>2026-12-13T07:02:39.172997+00:00</td>
+                        </tr>
+                        
+                    </tbody>
+                </table>
             </div>
             
         </section>
@@ -1173,7 +1931,7 @@ html, body {
             <div class="footer-content">
                 <span class="footer-left">CONFIDENTIAL - SECAPPLIANCE SECURITY ASSESSMENT</span>
                 <span class="footer-center">Page <span class="page-number"></span> of <span class="total-pages"></span></span>
-                <span class="footer-right">Scan ID: 1 | Generated: 2026-12-12 21:23:08</span>
+                <span class="footer-right">Scan ID: 1 | Generated: 2026-12-13 07:02:42</span>
             </div>
         </footer>
     </div>
