@@ -102,7 +102,7 @@
       "type": "self_signed_certificate",
       "title": "Self-Signed SSL Certificate",
       "severity": "Medium",
-      "description": "The SSL certificate is self-signed, which is not trusted by browsers.",
+      "description": "The SSL certificate is self-signed (issuer equals subject and the signature verifies with the certificate's own key), which is not trusted by browsers.",
       "remediation": "Replace the self-signed certificate with one from a trusted Certificate Authority."
     },
     {
