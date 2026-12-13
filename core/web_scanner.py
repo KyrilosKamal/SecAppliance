@@ -25,6 +25,7 @@ from core.tls_scanner import (
     is_ip_address,
     STATIC_LIMITATION,
     cipher_findings,
+    pinned_connect,
     protocol_findings,
     scan_ciphers,
     scan_limitations,
@@ -380,6 +381,15 @@ class WebScanner:
         # so scan_host can assess/limit the final TLS endpoint even
         # when the header check produced no findings.
         self._final_urls: Dict[Tuple[str, int], str] = {}
+        # (host, port) -> scope-validated addresses for that endpoint
+        # (SEC-04), preserved from HTTP/redirect validation (or from
+        # the TLS probe's own validation) so every TLS connection is
+        # pinned to a validated address instead of re-resolving the
+        # hostname through system DNS at connect time.
+        self._validated_endpoints: Dict[Tuple[str, int], List[str]] = {}
+        # (host, port) -> (original_url, final_url) context for TLS
+        # findings on a final redirect endpoint (WEB-04).
+        self._tls_context: Dict[Tuple[str, int], Tuple[str, str]] = {}
         self.session: Optional[aiohttp.ClientSession] = None
         # (host, port) -> whether that service speaks TLS, so each port is probed once
         self._tls_cache: Dict[Tuple[str, int], bool] = {}
@@ -422,7 +432,60 @@ class WebScanner:
             context.verify_mode = ssl.CERT_NONE
         return context
 
-    async def _is_tls_port(self, host: str, port: int) -> bool:
+    @staticmethod
+    def _endpoint_key(host: str, port: int) -> Tuple[str, int]:
+        name = str(host).strip().lower().rstrip(".")
+        if name.startswith("[") and name.endswith("]"):
+            name = name[1:-1]
+        return (name, port)
+
+    def _preserve_validated(self, host: str, port: int,
+                            addresses: List[str]) -> None:
+        """Keep an endpoint's validated address set for TLS probes."""
+        self._validated_endpoints[self._endpoint_key(host, port)] = \
+            list(addresses)
+
+    async def _addresses_for_tls(self, host: str, port: int,
+                                 addresses: Optional[List[str]] = None
+                                 ) -> List[str]:
+        """The validated address set a TLS probe may connect to (SEC-04).
+
+        Explicit addresses and the set preserved from HTTP/redirect
+        validation win; otherwise the endpoint is validated once here
+        (the same exclusion-checked resolution the header fetch uses)
+        and preserved. Raises ValueError when no validated set is
+        available — callers fail closed and never fall back to system
+        DNS for a hostname.
+        """
+        if addresses is not None:
+            validated = list(addresses)
+            if not validated:
+                raise ValueError("no validated addresses were supplied")
+            for address in validated:
+                try:
+                    ipaddress.ip_address(address)
+                except ValueError:
+                    raise ValueError(
+                        "validated address set contains an invalid "
+                        "address") from None
+            if any(is_excluded(address, self.exclude)
+                   for address in validated):
+                raise ValueError("destination is excluded")
+            self._preserve_validated(host, port, validated)
+            return validated
+        preserved = self._validated_endpoints.get(
+            self._endpoint_key(host, port))
+        if preserved:
+            return list(preserved)
+        name = str(host).strip()
+        if name.startswith("[") and name.endswith("]"):
+            name = name[1:-1]
+        validated = await self._validated_addresses(name)
+        self._preserve_validated(host, port, validated)
+        return validated
+
+    async def _is_tls_port(self, host: str, port: int,
+                           addresses: Optional[List[str]] = None) -> bool:
         """Return True when the service on ``port`` speaks TLS.
 
         Ports 443/8443 are assumed TLS without a probe. Every other port is probed
@@ -453,13 +516,25 @@ class WebScanner:
             context.set_ciphers("ALL:@SECLEVEL=0")
         except ssl.SSLError:
             pass
+        # SEC-04: the probe connects only to a validated address,
+        # preserving the hostname for SNI. Without a validated set it
+        # does not run (and is not cached as a probe result).
+        try:
+            validated = await self._addresses_for_tls(host, port, addresses)
+        except ValueError as exc:
+            self._record_limitations([
+                f"TLS probe for {format_target(host, port)} was not "
+                f"tested: no validated addresses ({exc}); the endpoint "
+                "was not contacted."
+            ])
+            return False
         tls = False
         writer = None
         if self.rate_limiter is not None:
             await self.rate_limiter.acquire()
         try:
             _, writer = await asyncio.wait_for(
-                asyncio.open_connection(host, port, ssl=context, server_hostname=host),
+                pinned_connect(host, port, context, validated),
                 timeout=self.tls_probe_timeout,
             )
             tls = True
@@ -610,6 +685,10 @@ class WebScanner:
         The URL hostname is never rewritten, preserving Host and TLS SNI.
         A non-aiohttp ``self.session`` is an explicit test seam and is used
         as injected; production sessions come from ``__aenter__``.
+
+        Each hop's validated addresses are also preserved per endpoint
+        (initial target and final redirect endpoint) so the TLS probes
+        that follow connect to exactly those addresses (SEC-04).
         """
         pinned = PinnedResolver()
         own_session = isinstance(self.session, aiohttp.ClientSession)
@@ -644,6 +723,10 @@ class WebScanner:
                                 f"web target {host} was not contacted: "
                                 f"{exc}") from None
                         pinned.pin(host, addresses)
+                        hop_parts = urlsplit(current_url)
+                        hop_port = hop_parts.port or (
+                            443 if hop_parts.scheme == "https" else 80)
+                        self._preserve_validated(host, hop_port, addresses)
                 if self.rate_limiter is not None:
                     await self.rate_limiter.acquire()
                 async with session.get(
@@ -676,8 +759,12 @@ class WebScanner:
                         f"response of the authorized host."
                     ])
                     return headers, current_url
-                next_host = (urlsplit(next_url).hostname or "").lower().rstrip(".")
+                next_parts = urlsplit(next_url)
+                next_host = (next_parts.hostname or "").lower().rstrip(".")
                 pinned.pin(next_host, addresses)
+                next_port = next_parts.port or (
+                    443 if next_parts.scheme == "https" else 80)
+                self._preserve_validated(next_host, next_port, addresses)
                 visited.add(next_url)
                 current_url = next_url
             self._record_limitations([
@@ -902,11 +989,50 @@ class WebScanner:
             return "untrusted_issuer"
         return None
 
-    async def check_ssl(self, host: str, port: int) -> List[Dict[str, str]]:
+    async def check_ssl(self, host: str, port: int,
+                        addresses: Optional[List[str]] = None,
+                        original_url: Optional[str] = None,
+                        final_url: Optional[str] = None
+                        ) -> List[Dict[str, str]]:
         """
         Check SSL/TLS certificate validity and configuration using signatures.json.
+
+        Every connection (certificate inspection, verified handshake,
+        protocol and cipher probes) is pinned to the endpoint's
+        validated address set (SEC-04) with ``host`` preserved as
+        SNI / certificate hostname. With no validated set available
+        the check is not-testable: a limitation is recorded and no
+        connection is attempted, never a system-DNS fallback.
+        ``original_url``/``final_url`` carry redirect context for
+        findings attributed to a final endpoint (WEB-04).
         """
         findings = []
+        try:
+            validated = await self._addresses_for_tls(host, port, addresses)
+        except ValueError as exc:
+            self._record_limitations([
+                f"TLS on {format_target(host, port)} was not tested: "
+                f"no validated addresses for {host} ({exc}); refusing "
+                "to fall back to system DNS."
+            ])
+            self._record_limitations([STATIC_LIMITATION], log=False)
+            return findings
+        context_key = self._endpoint_key(host, port)
+        own_context = original_url is not None and final_url is not None
+        if own_context:
+            self._tls_context[context_key] = (original_url, final_url)
+        try:
+            return await self._check_ssl_pinned(
+                host, port, validated, findings)
+        finally:
+            if own_context:
+                self._tls_context.pop(context_key, None)
+
+    async def _check_ssl_pinned(self, host: str, port: int,
+                                validated: List[str],
+                                findings: List[Dict[str, str]]
+                                ) -> List[Dict[str, str]]:
+        """check_ssl body, pinned to ``validated`` addresses (SEC-04)."""
 
         # Inspect the peer certificate first, with verification disabled:
         # getpeercert() returns {} when verify_mode is CERT_NONE, so the DER form is
@@ -917,7 +1043,8 @@ class WebScanner:
             if self.rate_limiter is not None:
                 await self.rate_limiter.acquire()
             _, writer = await asyncio.wait_for(
-                asyncio.open_connection(host, port, ssl=context), timeout=self.timeout.total
+                pinned_connect(host, port, context, validated),
+                timeout=self.timeout.total
             )
             try:
                 # The stream transport exposes the TLS object as 'ssl_object'.
@@ -943,7 +1070,8 @@ class WebScanner:
             if self.rate_limiter is not None:
                 await self.rate_limiter.acquire()
             _, writer = await asyncio.wait_for(
-                asyncio.open_connection(host, port, ssl=verify_context), timeout=self.timeout.total
+                pinned_connect(host, port, verify_context, validated),
+                timeout=self.timeout.total
             )
             writer.close()
             try:
@@ -1001,10 +1129,19 @@ class WebScanner:
 
         return findings
 
-    async def scan_ciphers(self, host: str, port: int, protocol_result: dict) -> dict:
-        """Probe the weak cipher groups on this port (thin wrapper for faking)."""
+    async def scan_ciphers(self, host: str, port: int, protocol_result: dict,
+                           addresses: Optional[List[str]] = None) -> dict:
+        """Probe the weak cipher groups on this port (thin wrapper for faking).
+
+        Pinned to the endpoint's preserved validated addresses unless
+        ``addresses`` is given (SEC-04).
+        """
+        if addresses is None:
+            addresses = self._validated_endpoints.get(
+                self._endpoint_key(host, port))
         return await scan_ciphers(
-            host, port, protocol_result, self.timeout.total, limiter=self.rate_limiter
+            host, port, protocol_result, self.timeout.total,
+            limiter=self.rate_limiter, addresses=addresses
         )
 
     def _record_limitations(self, notes: List[str], log: bool = True) -> None:
@@ -1017,10 +1154,19 @@ class WebScanner:
             if log and not note.startswith("TLS 1.0/1.1 checks are unavailable"):
                 logger.warning(note)
 
-    async def scan_protocols(self, host: str, port: int) -> dict:
-        """Probe TLS 1.0-1.3 on this port (thin wrapper for easy faking)."""
+    async def scan_protocols(self, host: str, port: int,
+                             addresses: Optional[List[str]] = None) -> dict:
+        """Probe TLS 1.0-1.3 on this port (thin wrapper for easy faking).
+
+        Pinned to the endpoint's preserved validated addresses unless
+        ``addresses`` is given (SEC-04).
+        """
+        if addresses is None:
+            addresses = self._validated_endpoints.get(
+                self._endpoint_key(host, port))
         return await scan_protocols(
-            host, port, self.timeout.total, limiter=self.rate_limiter
+            host, port, self.timeout.total, limiter=self.rate_limiter,
+            addresses=addresses
         )
 
     def _warn_local_capability(self, protocol_result: dict) -> None:
@@ -1120,7 +1266,7 @@ class WebScanner:
                 f"{description} (TLS 1.2 and TLS 1.3 handshakes were both rejected)."
             )
 
-        findings.append({
+        finding = {
             "type": "ssl_error",
             "detail": sig["title"],
             "severity": sig["severity"],
@@ -1133,7 +1279,20 @@ class WebScanner:
             "not_after": not_after,
             "days_left": days_left,
             "days_ago": days_ago,
-        })
+        }
+        # WEB-04: a finding on a final redirect endpoint keeps the
+        # original URL as context, in the description (so every
+        # report format carries it) and as fields, mirroring the
+        # header findings. Attribution stays with this endpoint.
+        context = self._tls_context.get(self._endpoint_key(host, port))
+        if context and context[0] != context[1]:
+            finding["description"] = (
+                f"{description} (original URL: {context[0]}; "
+                f"final URL: {context[1]})")
+            finding["url"] = context[1]
+            finding["final_url"] = context[1]
+            finding["original_url"] = context[0]
+        findings.append(finding)
 
     async def scan_host(self, host: str, ports: List[int], scan_id: int) -> None:
         """
@@ -1176,42 +1335,66 @@ class WebScanner:
                 is_https = await self._is_tls_port(host, port)
                 url = f"{'https' if is_https else 'http'}://{self._url_host(host)}:{port}"
 
-                # Check headers
+                # Check headers. Drop any stale final URL first, so a
+                # failed header check cannot resurrect an earlier
+                # iteration's redirect target (WEB-04).
+                self._final_urls.pop((host, port), None)
                 header_findings, server_header = await self.check_headers(host, port, is_https)
-                # Check SSL/TLS (only for HTTPS ports)
+                # TLS assessment follows the FINAL URL, whatever the
+                # original scheme (WEB-01 http -> https, WEB-04
+                # https -> https). Decision: when the original port
+                # itself speaks TLS it is assessed too — it is an
+                # authorized endpoint in its own right — and a
+                # differing final endpoint is assessed additionally,
+                # findings attributed to the final host with the
+                # original URL as context. Dedup is per endpoint, so
+                # the two assessments never duplicate a finding.
                 ssl_findings = []
                 if is_https:
                     ssl_findings = await self.check_ssl(host, port)
-                else:
-                    # WEB-01: an http -> https redirect lands on a TLS
-                    # endpoint the original port's checks never assessed.
-                    # Assess it when it is inside the authorized scope
-                    # and web ports; otherwise state plainly that its
-                    # TLS was not tested instead of implying coverage.
-                    final_url = self._final_urls.get((host, port), url)
-                    final_parts = urlsplit(final_url)
-                    if (final_parts.scheme or "").lower() == "https":
-                        final_host = (final_parts.hostname or host)
-                        final_host = final_host.lower().rstrip(".")
-                        final_port = final_parts.port or 443
+                final_url = self._final_urls.get((host, port), url)
+                final_parts = urlsplit(final_url)
+                if (final_parts.scheme or "").lower() == "https":
+                    final_host = (final_parts.hostname or host)
+                    final_host = final_host.lower().rstrip(".")
+                    final_port = final_parts.port or 443
+                    final_key = self._endpoint_key(final_host, final_port)
+                    differs = final_key != self._endpoint_key(host, port)
+                    if differs or not is_https:
                         authorized_ports = (
                             set(ports) | self._authorized_ports)
+                        # In scope when it is this host, an authorized
+                        # hostname, an address in the authorized
+                        # networks, or a name whose preserved
+                        # validated addresses all lie in them (the
+                        # same test the redirect decision applied).
+                        validated_final = self._validated_endpoints.get(
+                            final_key) or []
                         in_scope = (
-                            final_host == host.lower().rstrip(".")
+                            final_host == self._endpoint_key(host, port)[0]
                             or final_host in self._authorized_hostnames
-                            or self._in_authorized_scope(final_host))
+                            or self._in_authorized_scope(final_host)
+                            or (bool(validated_final) and all(
+                                self._in_authorized_scope(address)
+                                for address in validated_final)))
                         # The final endpoint gets its own iteration
                         # when it is this host on another candidate
                         # port; assessing it here too would duplicate
                         # the probes (findings dedupe, probes do not).
                         own_iteration = (
-                            final_host == host.lower().rstrip(".")
+                            final_host == self._endpoint_key(host, port)[0]
                             and final_port in ports
                             and final_port != port)
                         if in_scope and final_port in authorized_ports:
                             if not own_iteration:
-                                ssl_findings = await self.check_ssl(
-                                    final_host, final_port)
+                                self._tls_context[final_key] = (
+                                    url, final_url)
+                                try:
+                                    ssl_findings = ssl_findings + \
+                                        await self.check_ssl(
+                                            final_host, final_port)
+                                finally:
+                                    self._tls_context.pop(final_key, None)
                         else:
                             self._record_limitations([
                                 f"TLS on the final redirect endpoint "
@@ -1354,6 +1537,10 @@ class WebScanner:
         self._record_limitations([WEB_COVERAGE_NOTE], log=False)
         covered = set() if scanned_ports is None else set(scanned_ports)
         self._authorized_ports = set(ports)
+        # A validated pin lives for one scan_targets run (SEC-04);
+        # a reused scanner re-validates instead of probing a stale set.
+        self._validated_endpoints.clear()
+        self._tls_context.clear()
 
         hosts = await self.db.get_hosts(scan_id)
         if not hosts:
