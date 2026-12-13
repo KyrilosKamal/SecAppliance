@@ -8,6 +8,20 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
 ## [Unreleased]
 
 ### Fixed
+- **Audit-5 FIND-02 — actual connected peer IP attribution.**
+  `target_ip` was the endpoint's first scope-validated DNS address
+  (`validated[0]`), which is not necessarily the address that
+  answered when a hostname resolves to several validated addresses.
+  Findings now record the actual peer of the connection that
+  produced them: HTTP header findings from the aiohttp connection
+  transport, TLS certificate findings from the inspection writer,
+  verified-handshake findings from the specific address that
+  presented the rejected certificate, and protocol/cipher findings
+  from their own probe connections. An unknown peer stays NULL and
+  is shown explicitly as unknown in HTML/JSON/SARIF — never
+  substituted with another endpoint's IP. No schema change
+  (migration-8 columns reused); legacy rows are unchanged. Scope,
+  DNS validation, pinning, SNI and authorization are unchanged.
 - **Audit-4 FIND-01 — redirect endpoint target attribution.**
   `scan_host()` stored every web finding under the original host's
   `host_id`, so TLS/header findings from a final redirect endpoint
