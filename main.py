@@ -997,6 +997,10 @@ def scan(
                 db, accept_invalid_certs=accept_invalid_certs, offline=offline,
                 rate_limiter=rate_limiter, exclude=exclude_networks,
                 authorized_targets=authorized, dns_timeout=dns_timeout,
+                # FIND-03: the address set approved per hostname at
+                # resolution time; redirect answers must stay inside it.
+                authorized_hostname_addresses=getattr(
+                    network_scanner, "resolved_hostnames", None),
             ) as web_scanner:
                 try:
                     await web_scanner.scan_targets(
