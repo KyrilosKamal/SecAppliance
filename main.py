@@ -6,6 +6,7 @@ import getpass
 import sys
 import os
 import logging
+import shutil
 import tempfile
 from enum import Enum
 from pathlib import Path
@@ -70,6 +71,84 @@ class DataDirError(Exception):
 #: Set once, so the "using SECAPPLIANCE_DATA_DIR" line is logged a single time.
 _data_dir_logged = False
 
+#: (new_dir, legacy_dir, chosen_dir) once the legacy (doubled) Windows
+#: data directory has been checked, so repeat calls in one process
+#: neither re-copy nor re-warn and always agree on the directory —
+#: including when a failed migration fell back to the legacy one.
+_legacy_migration_cache: Optional[tuple] = None
+
+
+def _dir_has_data(path: Path, ignore: Optional[Path] = None) -> bool:
+    """True when *path* exists and holds anything besides *ignore*.
+
+    The writability probe file does not count as data.
+    """
+    try:
+        entries = list(path.iterdir())
+    except OSError:
+        return False
+    return any(
+        entry.name != ".write_check"
+        and (ignore is None or entry != ignore)
+        for entry in entries
+    )
+
+
+def _migrate_legacy_data_dir(new_dir: Path, legacy_dir: Path) -> Path:
+    """Copy data from the old doubled Windows directory into *new_dir*.
+
+    DOC-01: ``platformdirs.user_data_dir("SecAppliance")`` used to
+    resolve to ``%LOCALAPPDATA%\\SecAppliance\\SecAppliance`` on Windows
+    (the default appauthor repeats the app name); with
+    ``appauthor=False`` it is ``%LOCALAPPDATA%\\SecAppliance`` — the
+    parent of the old directory. When the old directory holds data and
+    the new one does not, the contents are copied (merged, never
+    overwriting, old directory left untouched) and the migration is
+    logged. When both hold data the new directory wins and the old one
+    is left in place with a warning. A failed copy falls back to the
+    old directory so the user is never stranded away from their
+    database; the next run retries. Returns the directory to use.
+    """
+    if legacy_dir == new_dir or not _dir_has_data(legacy_dir):
+        return new_dir
+    if _dir_has_data(new_dir, ignore=legacy_dir):
+        logger.warning(
+            f"Both the current data directory {new_dir} and the legacy "
+            f"doubled directory {legacy_dir} contain data; using "
+            f"{new_dir}; {legacy_dir} is left in place untouched. "
+            "Merge or remove it manually if it is stale."
+        )
+        return new_dir
+    try:
+        # Snapshot first: the legacy directory sits inside the new one,
+        # so walking lazily could descend into copies being written.
+        sources = sorted(legacy_dir.rglob("*"))
+        new_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        copied = 0
+        for source in sources:
+            destination = new_dir / source.relative_to(legacy_dir)
+            if source.is_dir() and not source.is_symlink():
+                destination.mkdir(parents=True, exist_ok=True, mode=0o700)
+            elif not destination.exists():
+                destination.parent.mkdir(
+                    parents=True, exist_ok=True, mode=0o700)
+                shutil.copy2(source, destination)
+                copied += 1
+    except OSError as exc:
+        logger.warning(
+            f"Data directory migration from {legacy_dir} to {new_dir} "
+            f"failed ({exc}); continuing with the legacy directory "
+            f"{legacy_dir} so existing scan data stays reachable. "
+            "The migration will be retried on the next run."
+        )
+        return legacy_dir
+    logger.info(
+        f"Migrated {copied} file(s) from the legacy doubled data "
+        f"directory {legacy_dir} to {new_dir}; the old directory was "
+        "left in place untouched and can be removed manually."
+    )
+    return new_dir
+
 
 def get_app_data_dir() -> Path:
     """Return the directory holding the scan database, log and backups.
@@ -79,13 +158,19 @@ def get_app_data_dir() -> Path:
     value raises :class:`DataDirError` instead of falling back — an explicit
     choice must never be silently overridden.
 
-    Without it, the platform directory is tried (~/.local/share/SecAppliance on
-    Linux, %LOCALAPPDATA%\\SecAppliance on Windows), then ~/.secappliance, then a
-    directory under the system temp directory. Each fallback is logged so the
-    change of location is visible, and a directory that cannot be created is
-    skipped rather than aborting the run.
+    Without it, the platform directory is tried
+    (~/.local/share/SecAppliance on Linux,
+    ~/Library/Application Support/SecAppliance on macOS,
+    %LOCALAPPDATA%\\SecAppliance on Windows — a single segment, via
+    ``appauthor=False``; data in the old doubled
+    %LOCALAPPDATA%\\SecAppliance\\SecAppliance directory is copied over
+    once, never deleted, by :func:`_migrate_legacy_data_dir`), then
+    ~/.secappliance, then a directory under the system temp directory.
+    Each fallback is logged so the change of location is visible, and a
+    directory that cannot be created is skipped rather than aborting
+    the run.
     """
-    global _data_dir_logged
+    global _data_dir_logged, _legacy_migration_cache
     configured = os.environ.get("SECAPPLIANCE_DATA_DIR")
     if configured and configured.strip():
         target = Path(configured.strip()).expanduser().resolve()
@@ -109,7 +194,21 @@ def get_app_data_dir() -> Path:
     candidates: List[Path] = []
     try:
         import platformdirs
-        candidates.append(Path(platformdirs.user_data_dir("SecAppliance")))
+        # DOC-01: appauthor=False keeps the Windows path single
+        # (%LOCALAPPDATA%\SecAppliance); the default appauthor doubled
+        # it. On Linux/macOS appauthor is ignored, so this is a no-op
+        # there and the legacy path below equals the new one.
+        platform_dir = Path(
+            platformdirs.user_data_dir("SecAppliance", appauthor=False))
+        legacy_dir = Path(platformdirs.user_data_dir("SecAppliance"))
+        cache = _legacy_migration_cache
+        if cache is not None and cache[:2] == (platform_dir, legacy_dir):
+            platform_dir = cache[2]
+        else:
+            chosen = _migrate_legacy_data_dir(platform_dir, legacy_dir)
+            _legacy_migration_cache = (platform_dir, legacy_dir, chosen)
+            platform_dir = chosen
+        candidates.append(platform_dir)
     except Exception:
         # platformdirs is optional; without it the fallbacks below are used.
         pass
@@ -811,8 +910,15 @@ def scan(
         discovery_ports=effective_discovery_ports,
     )
 
-    # Ensure output directory exists
-    output_dir.mkdir(parents=True, exist_ok=True)
+    # Ensure output directory exists. A failure here is a runtime
+    # error (exit 1, clean message), never a traceback (API-01).
+    try:
+        output_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        console.print(
+            f"[red]Error: cannot create output directory "
+            f"{output_dir}: {exc}[/red]")
+        raise typer.Exit(code=1) from None
 
     # Run the scan
     async def run_scan():
@@ -940,16 +1046,20 @@ def scan(
             await _persist_cancelled(
                 db, scan_id, network_scanner, web_scanner, target, offline)
             raise
-        except Exception as e:
-            logger.exception("Scan failed")
+        except Exception:
+            # Record the failure; the outer handler prints the single
+            # clean error line and exits 1 (API-01). The traceback is
+            # shown there only under --verbose.
             if scan_id is not None:
                 await db.update_scan_status(scan_id, "failed")
-            console.print(f"[red]Error: {e}[/red]")
             raise
         finally:
             await db.close()
 
-    # Run the async function
+    # Run the async function. Exit-code contract (API-01, documented
+    # in the README): 0 success, 1 runtime/validation error, 2 the
+    # --fail-on gate met or a CLI usage (argument-parser) error,
+    # 130 cancelled.
     try:
         findings = asyncio.run(run_scan())
     except (KeyboardInterrupt, asyncio.CancelledError):
@@ -958,10 +1068,24 @@ def scan(
             "as cancelled with the coverage gathered so far; no "
             "report was generated.[/yellow]")
         sys.exit(130)
+    except DataDirError as exc:
+        console.print(
+            f"[red]Error: SECAPPLIANCE_DATA_DIR is not usable: "
+            f"{exc.path} ({exc.reason}).[/red]")
+        sys.exit(1)
+    except Exception as exc:
+        # Runtime failure: one clean error line and exit 1, with no
+        # traceback unless --verbose (debug logging) was requested.
+        if verbose:
+            logger.exception("Scan failed")
+        console.print(f"[red]Error: {exc or type(exc).__name__}[/red]")
+        sys.exit(1)
 
-    # --fail-on: reports are already written; exit 2 (distinct from the
-    # exit-1 usage/scan errors) when a finding meets the threshold, so CI
-    # can tell "scan ran and found problems" from "scan could not run".
+    # --fail-on: reports are already written; exit 2 when a finding
+    # meets the threshold, so CI can tell "scan ran and found
+    # problems" from exit 1 "scan could not run". Exit 2 is shared
+    # with CLI usage errors from the argument parser (documented
+    # collision, kept for compatibility).
     if fail_on_severity:
         matched = findings_at_or_above(findings or [], fail_on_severity)
         if matched:

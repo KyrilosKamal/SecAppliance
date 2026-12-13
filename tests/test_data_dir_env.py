@@ -35,7 +35,7 @@ def test_env_dir_is_used_for_db_and_log(monkeypatch, workdir):
 @pytest.mark.parametrize("value", [None, "", "   "])
 def test_unset_or_blank_env_keeps_platformdirs(monkeypatch, workdir, value):
     platform_dir = workdir / "platform"
-    monkeypatch.setattr(platformdirs, "user_data_dir", lambda name: str(platform_dir))
+    monkeypatch.setattr(platformdirs, "user_data_dir", lambda name, **kwargs: str(platform_dir))
     if value is None:
         _clear_env(monkeypatch)
     else:
@@ -127,7 +127,7 @@ def test_full_cli_scan_writes_into_the_env_dir(monkeypatch, workdir):
     platform_dir = workdir / "platform"
     platform_dir.mkdir()
     monkeypatch.setenv("SECAPPLIANCE_DATA_DIR", str(env_dir))
-    monkeypatch.setattr(platformdirs, "user_data_dir", lambda name: str(platform_dir))
+    monkeypatch.setattr(platformdirs, "user_data_dir", lambda name, **kwargs: str(platform_dir))
 
     class _FakeNetworkScanner:
         def __init__(self, *args, **kwargs):

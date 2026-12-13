@@ -6,7 +6,7 @@
 
 [![Python Version](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-789%20passing-brightgreen)](#development-and-testing)
+[![Tests](https://img.shields.io/badge/tests-947%20passing-brightgreen)](#development-and-testing)
 
 SecAppliance is an asynchronous network security scanner designed for authorized vulnerability assessments.
 
@@ -32,6 +32,7 @@ It discovers live hosts, scans ports, grabs service banners, checks web services
 - [CVE Data Sources](#cve-data-sources)
 - [Executive Reports](#executive-reports)
 - [Output Formats](#output-formats)
+- [Exit Codes](#exit-codes)
 - [Project Architecture](#project-architecture)
 - [Development and Testing](#development-and-testing)
 - [Releases](#releases)
@@ -316,9 +317,10 @@ python main.py -t 192.168.1.0/24 --offline --format all --fail-on high
 ```
 
 Writes the HTML, JSON and SARIF reports, then exits with code 2 if any
-finding is HIGH or CRITICAL (exit 0 otherwise, exit 1 for usage/scan
-errors), so a CI job can tell "scan ran and found problems" from "scan
-could not run".
+finding is HIGH or CRITICAL (exit 0 otherwise, exit 1 when the scan
+could not run), so a CI job can tell "scan ran and found problems" from
+"scan could not run". See [Exit Codes](#exit-codes) for the full
+contract, including the exit-2 collision with CLI usage errors.
 
 ---
 
@@ -355,7 +357,19 @@ $env:SECAPPLIANCE_PASSWORD = "your-password"
 The scan database, log, and migration backups are stored in the per-user data directory:
 
 - **Linux:** `~/.local/share/SecAppliance/`
+- **macOS:** `~/Library/Application Support/SecAppliance/`
 - **Windows:** `%LOCALAPPDATA%\SecAppliance`
+
+Earlier versions doubled the Windows path
+(`%LOCALAPPDATA%\SecAppliance\SecAppliance`, a `platformdirs`
+appauthor artefact). The first run without `SECAPPLIANCE_DATA_DIR`
+copies any data found in that legacy directory into the single
+directory above — merging without overwriting, logging what it did,
+and never deleting the old directory. If both directories already
+contain data, the new one is used and the legacy one is left in place
+with a warning; merge or remove it manually. If the copy fails, the
+legacy directory keeps being used so existing scan data stays
+reachable, and the migration is retried on the next run.
 
 Generated reports remain relative to the current directory.
 
@@ -521,6 +535,24 @@ generates no report, and exits with code **130**.
 
 ---
 
+## Exit Codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Success: the scan ran, reports were written, and the `--fail-on` gate (if set) was not met. Also `--help` / `--version`. |
+| 1 | The scan could not run or failed: a runtime error (for example the database or output directory is unusable), or a validation error detected by SecAppliance itself (invalid port, invalid `--format`/`--fail-on` value, scope/authorization refusal, unusable `SECAPPLIANCE_DATA_DIR`, …). One clean `Error: …` line is printed, with no traceback unless `--verbose` (debug logging) is given. |
+| 2 | Either the `--fail-on` gate was met (reports were written first; a finding is at or above the threshold) **or** a CLI usage error detected by the argument parser (unknown option, missing `--target`, a value of the wrong type). |
+| 130 | Cancelled by the user (Ctrl-C / `KeyboardInterrupt`), including at the password prompt. A scan that had started is recorded as `cancelled` with the coverage gathered so far and no report is generated. |
+
+Exit code **2 is deliberately shared** between the `--fail-on` gate and
+argument-parser usage errors. That collision is kept for compatibility
+(2 is the parser's conventional usage-error code, and scripts already
+rely on 2 for the gate), so a CI job that must distinguish them should
+check whether the reports were written, or validate its arguments
+beforehand. SecAppliance's own validation errors exit 1, not 2.
+
+---
+
 ## Project Architecture
 
 ```text
@@ -553,7 +585,7 @@ SecAppliance/
 ├── utils/                       # Logger, network utilities, scope,
 │                                # rate limiting
 │
-├── tests/                       # Offline pytest suite (789 tests)
+├── tests/                       # Offline pytest suite (947 tests)
 │
 ├── docs/
 │   ├── REVIEW_FIXES.md          # Engineering log
@@ -589,7 +621,7 @@ pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest -q
 ```
 
-The test suite contains 789 tests and runs offline without requiring a live network.
+The test suite contains 947 tests and runs offline without requiring a live network.
 
 ### Smoke Tests
 
@@ -604,9 +636,12 @@ Run the following commands from the project root:
 
 ### Verification
 
-The test suite passes on Python 3.11, 3.12, and 3.13.
-
-CI runs the test suite on Python 3.11 and 3.13.
+CI runs the test suite on Python 3.11, 3.12, and 3.13 on Linux, and on
+Python 3.13 on Windows and macOS. A separate CI packaging job builds
+the wheel and sdist, installs the wheel into a clean virtual
+environment outside the repository, and smoke-tests the installed
+`secappliance` command (`--version`, `--help`, and a loopback scan
+whose reports are checked) from a temporary working directory.
 
 For development guidelines and verification details, see:
 
@@ -701,15 +736,12 @@ The following information is never written to the database, report, or log:
 
 ### 6. Platform Limitations
 
-On Windows, the default `platformdirs` call doubles the data directory:
-
-```text
-...\SecAppliance\SecAppliance
-```
-
-Existing databases are still found. Use `SECAPPLIANCE_DATA_DIR` to specify an explicit location.
-
-This behavior is tracked in [docs/TODO.md](docs/TODO.md).
+On Windows the data directory is `%LOCALAPPDATA%\SecAppliance`. Data
+left by earlier versions in the doubled
+`%LOCALAPPDATA%\SecAppliance\SecAppliance` directory is copied over
+automatically on the first run (see
+[Data Directory Configuration](#data-directory-configuration)); the
+old directory is never deleted automatically.
 
 ### 7. Testing Limitations
 

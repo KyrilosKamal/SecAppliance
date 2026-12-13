@@ -15,12 +15,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The README requires Python 3.11+; pin the floor and the current
-        # release on Linux, and prove the current release on Windows and
-        # macOS (the README claims all three OSes).
+        # The README requires Python 3.11+ and claims 3.11/3.12/3.13;
+        # prove all three on Linux, and the current release on Windows
+        # and macOS (the README claims all three OSes).
         include:
           - os: ubuntu-latest
             python-version: '3.11'
+          - os: ubuntu-latest
+            python-version: '3.12'
           - os: ubuntu-latest
             python-version: '3.13'
           - os: windows-latest
@@ -88,3 +90,72 @@ jobs:
       - name: Coverage gate
         run: |
           python -m pytest -q --cov --cov-report=term-missing
+
+  # Prove the installable distribution works the way a user gets it:
+  # build the wheel + sdist, install the wheel into a clean venv
+  # outside the repository, and run the installed console script from
+  # a temp working directory (loopback only, offline by default).
+  packaging:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Build wheel and sdist
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build
+          ls -l dist
+
+      - name: Check wheel and sdist contents
+        run: |
+          python - <<'PY'
+          import glob
+          import tarfile
+          import zipfile
+
+          wheel = glob.glob("dist/*.whl")
+          sdist = glob.glob("dist/*.tar.gz")
+          assert len(wheel) == 1 and len(sdist) == 1, (wheel, sdist)
+          names = zipfile.ZipFile(wheel[0]).namelist()
+          for required in (
+              "main.py",
+              "config/signatures.json",
+              "config/cve_signatures.json",
+              "reporting/templates/executive_report.html",
+              "reporting/templates/style.css",
+          ):
+              assert required in names, (required, names)
+          with tarfile.open(sdist[0]) as tar:
+              members = tar.getnames()
+          assert any(name.endswith("/main.py") for name in members), members
+          assert any(
+              name.endswith("/config/cve_signatures.json")
+              for name in members), members
+          print("wheel and sdist contents OK")
+          PY
+
+      - name: Install wheel into clean venv outside repo and smoke test
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          python -m venv "$work/venv"
+          "$work/venv/bin/python" -m pip install --upgrade pip
+          "$work/venv/bin/python" -m pip install dist/*.whl
+          cd "$work"
+          "$work/venv/bin/secappliance" --version
+          "$work/venv/bin/secappliance" --help
+          mkdir -p "$work/run"
+          cd "$work/run"
+          SECAPPLIANCE_DATA_DIR="$work/data" \
+            "$work/venv/bin/secappliance" \
+            -t 127.0.0.1 -p 9 -w 9 --format all \
+            -o "$work/run/reports"
+          test -n "$(ls "$work"/run/reports/*.html)"
+          test -n "$(ls "$work"/run/reports/*.json)"
+          test -n "$(ls "$work"/run/reports/*.sarif)"
+          ls -l "$work/run/reports"

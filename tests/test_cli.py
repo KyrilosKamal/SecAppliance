@@ -187,7 +187,7 @@ def _make_platform_dir_unwritable(monkeypatch, workdir):
     blocker = workdir / "blocked"
     blocker.write_text("not a directory", encoding="utf-8")
     monkeypatch.setattr(
-        platformdirs, "user_data_dir", lambda name: str(blocker / "SecAppliance")
+        platformdirs, "user_data_dir", lambda name, **kwargs: str(blocker / "SecAppliance")
     )
     monkeypatch.setattr(Path, "home", staticmethod(lambda: workdir / "home"))
 
@@ -225,7 +225,7 @@ def _writable_data_dir(monkeypatch, workdir):
     """Point the platform data dir at a writable directory in the test workspace."""
     import platformdirs
 
-    monkeypatch.setattr(platformdirs, "user_data_dir", lambda name: str(workdir / "data"))
+    monkeypatch.setattr(platformdirs, "user_data_dir", lambda name, **kwargs: str(workdir / "data"))
 
 
 def _clear_file_handlers(log):
@@ -301,7 +301,7 @@ def test_fallback_dir_is_created_with_mode_0700(monkeypatch, workdir, caplog):
     blocker = workdir / "blocker"
     blocker.write_text("not a directory", encoding="utf-8")
     # Both normal candidates fail, forcing the temp-directory fallback.
-    monkeypatch.setattr(platformdirs, "user_data_dir", lambda name: str(blocker / "d"))
+    monkeypatch.setattr(platformdirs, "user_data_dir", lambda name, **kwargs: str(blocker / "d"))
     monkeypatch.setattr(Path, "home", staticmethod(lambda: blocker / "home"))
     monkeypatch.setattr(main_module.tempfile, "gettempdir", lambda: str(workdir / "temp"))
 

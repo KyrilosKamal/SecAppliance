@@ -8,6 +8,31 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
 ## [Unreleased]
 
 ### Fixed
+- **Audit-2 Phase H — packaging, data directory, exit codes**
+  (external audit, verified in code):
+  - CI: Python 3.12 joins the test matrix (Ubuntu 3.11/3.12/3.13,
+    Windows 3.13, macOS 3.13), backing the README's 3.11–3.13 claim
+    exactly. A new packaging job builds the wheel and sdist
+    (`python -m build`), checks their contents, installs the wheel
+    into a clean venv outside the repository, and smoke-tests the
+    installed `secappliance` command (`--version`, `--help`, loopback
+    scan with reports asserted) from a temporary working directory.
+  - DOC-01: the Windows data directory is no longer doubled —
+    `%LOCALAPPDATA%\SecAppliance` via `platformdirs`
+    `appauthor=False`. Data in the legacy
+    `%LOCALAPPDATA%\SecAppliance\SecAppliance` directory is copied
+    into the single directory on first run (merge, never overwrite,
+    old directory never deleted, migration logged); if both hold
+    data the new one wins with a warning, and a failed copy keeps
+    using the legacy directory and retries next run.
+    `SECAPPLIANCE_DATA_DIR` is unchanged and still fail-closed.
+  - API-01: the exit-code contract is documented in the README —
+    0 success, 1 runtime/SecAppliance validation error, 2 the
+    `--fail-on` gate met **or** a CLI usage (argument-parser) error
+    (collision explicit, kept for compatibility), 130 cancelled.
+    Runtime failures now exit 1 with one clean `Error: …` line and
+    no traceback unless `--verbose` (previously an unhandled
+    traceback).
 - **Audit-2 Phase G — reliability** (external audit, verified in code):
   - Cancellation: Ctrl-C / `KeyboardInterrupt` / `CancelledError`
     during a scan now persists status `cancelled` (never left
