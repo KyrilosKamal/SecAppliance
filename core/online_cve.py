@@ -31,11 +31,17 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import aiohttp
 
-from core.enrichment import enrich_findings
+from core.enrichment import (
+    SOURCE_OK,
+    SOURCE_UNAVAILABLE,
+    enrich_findings,
+    merge_source_status,
+)
 from core.versioning import (
     classify_version_suffix, compare_versions, version_in_range,
 )
 from utils.logger import logger
+from utils.single_flight import single_flight
 
 #: Verified working search route. Returns a flat JSON list of CVE 5.1 records.
 API_SEARCH_URL = "https://vulnerability.circl.lu/api/vulnerability/"
@@ -491,7 +497,7 @@ async def _fetch_records(session: aiohttp.ClientSession, vendor: str, product: s
 
 async def lookup_online_cves(
     session: aiohttp.ClientSession, banner: str, max_results: int = MAX_RESULTS,
-    stats: Optional[Dict[str, int]] = None,
+    stats: Optional[Dict[str, Any]] = None, rate_limiter: Any = None,
 ) -> List[Dict[str, Any]]:
     """Look a service banner up on CIRCL and return matching CVE findings.
 
@@ -505,7 +511,11 @@ async def lookup_online_cves(
             ``stats["records_returned"]`` accumulates the records each
             response carried, and ``stats["cap_hit"]``/``stats["cap_limit"]``
             are set when the per-request record cap (or the findings cap)
-            may have truncated the result (CVE-03).
+            may have truncated the result (CVE-03). When the caller
+            seeded ``stats["source_status"]``, the CIRCL outcome
+            (``ok``/``unavailable``, ENRICH-01) is merged into it.
+        rate_limiter: Shared ``--rate`` limiter; the CIRCL request
+            acquires it like any other outbound connection attempt.
 
     Returns:
         Dicts with ``cve_id``, ``summary``, ``severity`` and ``cvss_score``.
@@ -520,11 +530,19 @@ async def lookup_online_cves(
     product, version = parsed
     vendor, product_id = VENDOR_HINTS.get(product, (product, product))
 
+    if rate_limiter is not None:
+        await rate_limiter.acquire()
     if stats is not None:
         stats["calls"] = stats.get("calls", 0) + 1
 
+    def _source(status: str) -> None:
+        if stats is not None and isinstance(
+                stats.get("source_status"), dict):
+            merge_source_status(stats["source_status"], {"circl": status})
+
     def _fail() -> None:
         _bump(stats, "errors")
+        _source(SOURCE_UNAVAILABLE)
 
     try:
         records = await asyncio.wait_for(
@@ -543,6 +561,7 @@ async def lookup_online_cves(
         _fail()
         return []
 
+    _source(SOURCE_OK)
     if stats is not None:
         stats["records_returned"] = (
             stats.get("records_returned", 0) + len(records))
@@ -582,12 +601,72 @@ async def lookup_online_cves(
     return findings[:max_results]
 
 
+async def _lookup_with_cache_once(
+    session: aiohttp.ClientSession,
+    db: Any,
+    banner: str,
+    key: str,
+    max_results: int,
+    stats: Optional[Dict[str, Any]],
+    rate_limiter: Any,
+) -> List[Dict[str, Any]]:
+    """One cache-check + fetch + enrich + cache-store for a banner."""
+    cached = await db.get_cached_cves(key)
+    if cached is not None:
+        try:
+            cached_findings = json.loads(cached)
+        except json.JSONDecodeError:
+            logger.warning(f"Discarding unparseable CVE cache entry for {key}")
+            cached_findings = None
+        if isinstance(cached_findings, list):
+            if stats is not None and isinstance(
+                    stats.get("source_status"), dict):
+                # Served from cache: the sources produced this data
+                # when it was fetched; no new request is made.
+                merge_source_status(stats["source_status"], {
+                    "circl": SOURCE_OK, "kev": SOURCE_OK,
+                    "epss": SOURCE_OK})
+            if len(cached_findings) > max_results:
+                _record_cap(stats, max_results)
+            return cached_findings[:max_results]
+
+    findings = await lookup_online_cves(
+        session, banner, max_results=max_results, stats=stats,
+        rate_limiter=rate_limiter)
+    if findings:
+        cache_dir = None
+        db_path = getattr(db, "db_path", None)
+        if db_path:
+            cache_dir = Path(db_path).parent
+        source_status = None
+        if stats is not None:
+            source_status = stats.setdefault("source_status", {})
+        findings = await enrich_findings(
+            session, findings, cache_dir=cache_dir,
+            rate_limiter=rate_limiter, source_status=source_status)
+        findings.sort(
+            key=lambda f: (bool(f.get("kev")), f.get("epss_score") or 0.0,
+                           f.get("cvss_score") or 0.0),
+            reverse=True,
+        )
+        await db.cache_cves(key, json.dumps(findings))
+    elif stats is not None and isinstance(stats.get("source_status"), dict):
+        # No findings to enrich: KEV/EPSS were not queried. Record
+        # them ok only when CIRCL itself answered; an unavailable
+        # CIRCL must not imply the enrichment sources were checked.
+        if stats["source_status"].get("circl") == SOURCE_OK:
+            merge_source_status(stats["source_status"], {
+                "kev": SOURCE_OK, "epss": SOURCE_OK})
+    return findings
+
+
 async def lookup_with_cache(
     session: aiohttp.ClientSession,
     db: Any,
     banner: str,
     max_results: int = MAX_RESULTS,
-    stats: Optional[Dict[str, int]] = None,
+    stats: Optional[Dict[str, Any]] = None,
+    rate_limiter: Any = None,
 ) -> List[Dict[str, Any]]:
     """Cached wrapper around :func:`lookup_online_cves` used by both scanners.
 
@@ -597,41 +676,43 @@ async def lookup_with_cache(
         banner: Raw banner or ``Server`` header value.
         max_results: Maximum findings returned.
         stats: Optional counter dict forwarded to :func:`lookup_online_cves`;
-            cache hits do not count as requests.
+            cache hits do not count as requests. Gains a
+            ``source_status`` dict (circl/kev/epss: ok/unavailable,
+            ENRICH-01) for the report.
+        rate_limiter: Shared ``--rate`` limiter pacing every actual
+            CIRCL/KEV/EPSS request (cache hits acquire nothing).
 
     Returns:
         Findings, or an empty list for an unparseable banner. Empty results are
         not cached: ``[]`` is also what a failed lookup returns, and caching it
         for 7 days would hide the outage.
+
+    Concurrent misses for the same banner (the fleet case: many hosts,
+    one banner) are single-flighted into one external lookup; each
+    caller receives its own copy of the findings.
     """
     parsed = parse_banner(banner)
     if not parsed:
         return []
 
     key = banner_key(*parsed)
-    cached = await db.get_cached_cves(key)
-    if cached is not None:
-        try:
-            cached_findings = json.loads(cached)
-        except json.JSONDecodeError:
-            logger.warning(f"Discarding unparseable CVE cache entry for {key}")
-            cached_findings = None
-        if isinstance(cached_findings, list):
-            if len(cached_findings) > max_results:
-                _record_cap(stats, max_results)
-            return cached_findings[:max_results]
+    if stats is not None:
+        stats.setdefault("source_status", {})
 
-    findings = await lookup_online_cves(session, banner, max_results=max_results, stats=stats)
-    if findings:
-        cache_dir = None
-        db_path = getattr(db, "db_path", None)
-        if db_path:
-            cache_dir = Path(db_path).parent
-        findings = await enrich_findings(session, findings, cache_dir=cache_dir)
-        findings.sort(
-            key=lambda f: (bool(f.get("kev")), f.get("epss_score") or 0.0,
-                           f.get("cvss_score") or 0.0),
-            reverse=True,
-        )
-        await db.cache_cves(key, json.dumps(findings))
-    return findings
+    async def _leader():
+        findings = await _lookup_with_cache_once(
+            session, db, banner, key, max_results, stats, rate_limiter)
+        # Snapshot so waiters with their own stats dict still record
+        # the shared per-source outcome (counters stay leader-only:
+        # only one external request was made).
+        snapshot = {}
+        if stats is not None and isinstance(
+                stats.get("source_status"), dict):
+            snapshot = dict(stats["source_status"])
+        return findings, snapshot
+
+    findings, snapshot = await single_flight(("circl", id(db), key), _leader)
+    if stats is not None and snapshot:
+        merge_source_status(
+            stats.setdefault("source_status", {}), snapshot)
+    return [dict(finding) for finding in findings]

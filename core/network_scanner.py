@@ -5,7 +5,6 @@ import ipaddress
 import itertools
 import re
 import socket
-import threading
 import time
 import psutil
 import aiohttp
@@ -13,7 +12,14 @@ from typing import List, Optional, Tuple, Dict, Any, Iterator
 from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TaskProgressColumn
 
 from utils.logger import logger
-from utils.net_utils import format_target, map_tcp_state, classify_ip
+from utils.net_utils import (
+    call_in_daemon_thread,
+    classify_ip,
+    dns_failure_reason,
+    format_target,
+    map_tcp_state,
+    resolve_forward_addresses,
+)
 from utils.scope import filter_excluded_addresses, is_excluded
 from core.coverage import new_coverage, record_failure
 from core.database import DatabaseManager
@@ -49,6 +55,20 @@ def resolve_hostname_addresses(hostname: str) -> List[str]:
         if address not in addresses:
             addresses.append(address)
     return addresses
+
+
+async def resolve_hostname_addresses_async(
+        hostname: str, timeout: float = 2.0) -> List[str]:
+    """Bounded, non-blocking forward resolution for CLI pre-validation.
+
+    NET-01: the CLI resolves a hostname once before scanning when
+    scope controls apply; that lookup is bounded by ``timeout``
+    (``--dns-timeout``) via ``asyncio.wait_for`` and runs off the
+    event loop, so a hung resolver cannot stall startup. Raises
+    TimeoutError or socket.gaierror; see
+    ``utils.net_utils.dns_failure_reason`` for the distinct classes.
+    """
+    return await resolve_forward_addresses(hostname, timeout=timeout)
 
 
 def is_multi_host(target: str) -> bool:
@@ -123,45 +143,9 @@ def detect_service(banner: Optional[str]) -> Optional[str]:
     return None
 
 
-def _call_in_daemon_thread(fn, *args):
-    """Run ``fn(*args)`` in a daemon thread and return an awaitable future.
-
-    Executor threads are non-daemon, so asyncio.run() blocks in
-    shutdown_default_executor() waiting for a hung lookup even after the report
-    is written. A daemon thread cannot delay interpreter exit.
-
-    Args:
-        fn: Callable to run off the event loop.
-        *args: Arguments for it.
-
-    Returns:
-        An asyncio.Future resolved on the running loop.
-    """
-    loop = asyncio.get_running_loop()
-    future = loop.create_future()
-
-    def _apply(setter, value):
-        # The loop may already be closed if the caller timed out and moved on.
-        if future.done():
-            return
-        setter(value)
-
-    def _deliver(setter, value):
-        try:
-            loop.call_soon_threadsafe(_apply, setter, value)
-        except RuntimeError:
-            pass  # event loop closed; nothing left to deliver to
-
-    def _runner():
-        try:
-            result = fn(*args)
-        except BaseException as exc:  # noqa: BLE001 - forwarded to the waiter
-            _deliver(future.set_exception, exc)
-        else:
-            _deliver(future.set_result, result)
-
-    threading.Thread(target=_runner, daemon=True).start()
-    return future
+# Shared with utils.net_utils (NET-01): daemon-thread offload so a
+# hung resolver cannot delay interpreter exit.
+_call_in_daemon_thread = call_in_daemon_thread
 
 
 _LOCAL_NAMES = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -275,7 +259,8 @@ class NetworkScanner:
             discovery: Probe hosts and store only the ones that answer.
             discovery_ports: Ports used for that probe.
             discovery_timeout: Seconds to wait for a discovery probe.
-            dns_timeout: Seconds to wait for a single reverse DNS lookup.
+            dns_timeout: Seconds to wait for a single DNS lookup, forward
+                (hostname pinning, NET-01) or reverse.
             dns_concurrency: Maximum simultaneous reverse DNS lookups.
             creds_all_hosts: Required opt-in before credentials are sent to
                 more than one host. Enforced here against the final
@@ -340,8 +325,10 @@ class NetworkScanner:
         self.offline = offline
         # Outbound CIRCL request counters; the report uses them to say whether
         # the online layer produced the data or the offline fallback did.
-        self.lookup_stats: Dict[str, int] = {
-            "calls": 0, "errors": 0, "records_returned": 0, "cap_hit": 0}
+        self.lookup_stats: Dict[str, Any] = {
+            "calls": 0, "errors": 0, "records_returned": 0, "cap_hit": 0,
+            # ENRICH-01 per-source outcome for the report.
+            "source_status": {}}
         # Created lazily on the first banner with an online CVE lookup and closed
         # by scan_targets; None means no request has been made yet.
         self.session: Optional[aiohttp.ClientSession] = None
@@ -383,6 +370,8 @@ class NetworkScanner:
                     _call_in_daemon_thread(socket.gethostbyaddr, ip),
                     timeout=self.dns_timeout,
                 )
+        except asyncio.CancelledError:
+            raise
         except Exception as e:
             logger.debug(f"Reverse DNS for {ip} failed: {e}")
             return ip
@@ -416,6 +405,8 @@ class NetworkScanner:
             if e.errno in _UNREACHABLE_ERRNOS:
                 logger.debug(f"{format_target(ip, port)} unreachable ({e})")
             return False
+        except asyncio.CancelledError:
+            raise
         except Exception as e:
             logger.debug(f"Discovery probe {format_target(ip, port)} failed: {e}")
             return False
@@ -487,7 +478,9 @@ class NetworkScanner:
                     continue
                 seen_keys.add(key)
                 findings.extend(
-                    await lookup_with_cache(session, self.db, banner, stats=self.lookup_stats)
+                    await lookup_with_cache(
+                        session, self.db, banner, stats=self.lookup_stats,
+                        rate_limiter=self.rate_limiter)
                 )
                 # CVE-03: a capped lookup is a stated limitation in
                 # every report format, never implied complete.
@@ -508,6 +501,8 @@ class NetworkScanner:
             if unique:
                 await self.db.add_online_cves(host_id, list(unique.values())[:MAX_RESULTS])
                 logger.info(f"Stored {len(unique)} online CVE finding(s) for host {host_id}")
+        except asyncio.CancelledError:
+            raise
         except Exception as e:
             logger.warning(f"Online CVE enrichment skipped for host {host_id}: {e}")
 
@@ -547,6 +542,8 @@ class NetworkScanner:
                 except asyncio.TimeoutError:
                     # No banner or timeout during banner grab is fine
                     pass
+                except asyncio.CancelledError:
+                    raise
                 except Exception as e:
                     logger.debug(f"Banner grab error on {format_target(ip, port)} - {e}")
 
@@ -574,6 +571,8 @@ class NetworkScanner:
             except (ConnectionRefusedError, TimeoutError, OSError):
                 # Port is closed or unreachable
                 return None
+            except asyncio.CancelledError:
+                raise
             except Exception as e:
                 logger.debug(f"Unexpected error scanning {format_target(ip, port)} - {e}")
                 return None
@@ -738,6 +737,8 @@ class NetworkScanner:
                         self.limitations.add(
                             f"Credentialed collection for {target}: {detail}."
                         )
+                except asyncio.CancelledError:
+                    raise
                 except Exception as e:
                     # Fallback on remote failure if local
                     self.limitations.add(
@@ -895,6 +896,8 @@ class NetworkScanner:
             ]
             host_id = await self.db.add_host_with_ports(scan_id, ip, is_alive, hostname, ports_list)
             logger.info(f"Host {ip} stored with {len(open_ports)} open ports.")
+        except asyncio.CancelledError:
+            raise
         except Exception as e:
             logger.error(f"Failed to store host {ip} in database: {e}")
             return None
@@ -928,17 +931,14 @@ class NetworkScanner:
             )
 
     async def _resolve_once(self, hostname: str) -> List[str]:
-        """Resolve a hostname a single time (A + AAAA), deduplicated."""
-        if self.resolver is not None:
-            return list(await self.resolver(hostname))
-        loop = asyncio.get_running_loop()
-        infos = await loop.getaddrinfo(hostname, None, proto=socket.IPPROTO_TCP)
-        addresses: List[str] = []
-        for _family, _type, _proto, _canon, sockaddr in infos:
-            address = str(sockaddr[0])
-            if address not in addresses:
-                addresses.append(address)
-        return addresses
+        """Resolve a hostname a single time (A + AAAA), deduplicated.
+
+        NET-01: bounded by ``dns_timeout`` via ``asyncio.wait_for``
+        (custom resolver included); a hung resolver raises
+        TimeoutError instead of stalling the scan.
+        """
+        return await resolve_forward_addresses(
+            hostname, timeout=self.dns_timeout, resolver=self.resolver)
 
     async def _pin_hostname_targets(self, targets: List[str]) -> List[str]:
         """Replace hostname targets with pinned, exclusion-filtered addresses.
@@ -963,16 +963,22 @@ class NetworkScanner:
             else:
                 try:
                     resolved = await self._resolve_once(hostname)
+                except asyncio.CancelledError:
+                    raise
                 except Exception as exc:
+                    # NET-01: timeout vs NXDOMAIN vs resolver failure
+                    # are named distinctly, never one generic wording.
+                    reason = dns_failure_reason(exc, timeout=self.dns_timeout)
                     self.coverage["hosts"]["attempted"] += 1
                     self.coverage["hosts"]["skipped"] += 1
                     record_failure(self.coverage, "host", hostname,
-                                   f"could not be resolved: {exc}")
+                                   f"could not be resolved: {reason}")
                     self.limitations.add(
-                        f"Hostname target '{hostname}' could not be resolved "
-                        f"({exc}); it was not scanned."
+                        f"Hostname target '{hostname}' could not be "
+                        f"resolved: {reason}; it was not scanned."
                     )
-                    logger.warning(f"Could not resolve target {hostname}: {exc}")
+                    logger.warning(
+                        f"Could not resolve target {hostname}: {reason}")
                     continue
                 allowed, dropped = filter_excluded_addresses(resolved, self.exclude)
                 if resolved and not allowed:
@@ -984,10 +990,10 @@ class NetworkScanner:
                     self.coverage["hosts"]["attempted"] += 1
                     self.coverage["hosts"]["skipped"] += 1
                     record_failure(self.coverage, "host", hostname,
-                                   "resolved to no addresses")
+                                   "resolved to no address records")
                     self.limitations.add(
                         f"Hostname target '{hostname}' resolved to no "
-                        f"addresses; it was not scanned."
+                        f"address records; it was not scanned."
                     )
                     continue
                 self.resolved_hostnames[hostname] = allowed
@@ -1246,5 +1252,13 @@ class NetworkScanner:
                 errors=self.lookup_stats.get("errors", 0),
                 disabled=self.offline,
             )
+            # ENRICH-01: per-source outcome beside the aggregate.
+            if self.offline:
+                status = {"circl": "disabled", "kev": "disabled",
+                          "epss": "disabled"}
+            else:
+                status = dict(self.lookup_stats.get("source_status") or {})
+            if status:
+                await self.db.record_enrichment_status(scan_id, status)
         except Exception as e:
             logger.warning(f"Could not record online lookup status for scan {scan_id}: {e}")

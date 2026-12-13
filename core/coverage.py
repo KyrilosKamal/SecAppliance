@@ -6,7 +6,7 @@ and reason kept for failures. A scan with any failure is ``partial``,
 never ``completed``; ordinary skips (discovery found no answer, no web
 candidate ports) do not make a scan partial. The counters travel with
 the scan (``scans.coverage_json``, migration 6) so the report can state
-completeness beside the risk score instead of implying full coverage.
+completeness beside the Risk Index instead of implying full coverage.
 
 Backward compatibility: scans recorded before this accounting have no
 coverage record; reports say completeness is unknown for them rather
@@ -118,7 +118,7 @@ def completeness_summary(coverage: Optional[Dict[str, Any]], *,
         return (
             f"Coverage: {probed} probed, {alive} alive; failure counters "
             f"were not recorded for this scan, so completeness is unknown "
-            f"({mode} CVE mode). The risk score covers only what was found."
+            f"({mode} CVE mode). The Risk Index (heuristic) covers only what was found."
         )
     hosts, web = cleaned["hosts"], cleaned["web"]
     attempted = hosts["attempted"] + web["attempted"]
@@ -137,7 +137,7 @@ def completeness_summary(coverage: Optional[Dict[str, Any]], *,
         f"({web['failed']} failed, {web['skipped']} skipped); "
         f"{not_testable} skipped/not-testable; completeness {pct}% of "
         f"attempted assessments ({mode} CVE mode). "
-        f"The risk score is unchanged by failures and covers only what "
+        f"The Risk Index (heuristic) is unchanged by failures and covers only what "
         f"was actually assessed."
     )
 

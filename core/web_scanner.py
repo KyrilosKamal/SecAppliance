@@ -9,7 +9,11 @@ from typing import List, Dict, Any, Optional, Set, Tuple
 from urllib.parse import urljoin, urlsplit
 
 from utils.logger import logger
-from utils.net_utils import format_target
+from utils.net_utils import (
+    dns_failure_reason,
+    format_target,
+    resolve_forward_addresses,
+)
 from utils.scope import is_excluded
 from core.coverage import new_coverage, record_failure
 from core.database import DatabaseManager
@@ -311,7 +315,7 @@ class WebScanner:
     #: Maximum redirect hops followed, each scope-checked (SEC-01).
     MAX_REDIRECTS = 5
 
-    def __init__(self, db_manager: DatabaseManager, signatures_path: str = "config/signatures.json", timeout: int = 10, accept_invalid_certs: bool = False, tls_probe_timeout: float = 3.0, offline: bool = True, web_concurrency: int = 20, rate_limiter=None, exclude=None, authorized_targets=None, resolver=None):
+    def __init__(self, db_manager: DatabaseManager, signatures_path: str = "config/signatures.json", timeout: int = 10, accept_invalid_certs: bool = False, tls_probe_timeout: float = 3.0, offline: bool = True, web_concurrency: int = 20, rate_limiter=None, exclude=None, authorized_targets=None, resolver=None, dns_timeout: float = 2.0):
         """
         Initialize the web scanner.
 
@@ -332,7 +336,9 @@ class WebScanner:
                 hostname); a redirect may only leave the original host for a
                 destination inside this scope.
             resolver: Async callable hostname -> [addresses] for checking
-                redirect destinations; None uses the loop's getaddrinfo.
+                redirect destinations; None uses bounded forward DNS.
+            dns_timeout: Seconds to wait for one forward DNS lookup
+                (redirect/initial-target scope checks, NET-01).
         """
         self.db = db_manager
         self.timeout = aiohttp.ClientTimeout(total=timeout)
@@ -354,6 +360,7 @@ class WebScanner:
         self.rate_limiter = rate_limiter
         self.exclude = list(exclude or [])
         self.resolver = resolver
+        self.dns_timeout = dns_timeout
         # Redirect scope (SEC-01): authorized networks + hostnames.
         self._authorized_networks = []
         self._authorized_hostnames: Set[str] = set()
@@ -366,8 +373,9 @@ class WebScanner:
         # Ports the operator asked to web-scan; set by scan_targets.
         self._authorized_ports: Set[int] = set()
         # Outbound CIRCL request counters shared with the report's provenance note.
-        self.lookup_stats: Dict[str, int] = {
-            "calls": 0, "errors": 0, "records_returned": 0, "cap_hit": 0}
+        self.lookup_stats: Dict[str, Any] = {
+            "calls": 0, "errors": 0, "records_returned": 0, "cap_hit": 0,
+            "source_status": {}}
         # (host, port) -> final URL after approved redirects (WEB-01),
         # so scan_host can assess/limit the final TLS endpoint even
         # when the header check produced no findings.
@@ -459,6 +467,8 @@ class WebScanner:
             # A failed probe means "not identified as TLS"; the header
             # check that follows is what confirms plain HTTP.
             logger.debug(f"No TLS detected on {format_target(host, port)}: {exc}")
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
             logger.debug(f"TLS probe failed for {format_target(host, port)}: {exc}")
         finally:
@@ -487,16 +497,9 @@ class WebScanner:
         return text
 
     async def _resolve_for_scope(self, hostname: str) -> List[str]:
-        if self.resolver is not None:
-            return list(await self.resolver(hostname))
-        loop = asyncio.get_running_loop()
-        infos = await loop.getaddrinfo(hostname, None, proto=socket.IPPROTO_TCP)
-        addresses: List[str] = []
-        for _family, _type, _proto, _canon, sockaddr in infos:
-            address = str(sockaddr[0])
-            if address not in addresses:
-                addresses.append(address)
-        return addresses
+        """Forward-resolve for a scope check, bounded (NET-01)."""
+        return await resolve_forward_addresses(
+            hostname, timeout=self.dns_timeout, resolver=self.resolver)
 
     def _in_authorized_scope(self, address: str) -> bool:
         try:
@@ -522,11 +525,18 @@ class WebScanner:
         except ValueError:
             try:
                 addresses = await self._resolve_for_scope(hostname)
-            except Exception:
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                # NET-01: timeout / NXDOMAIN / resolver failure named.
                 raise ValueError(
-                    "destination could not be resolved") from None
+                    "destination could not be resolved: "
+                    + dns_failure_reason(exc, timeout=self.dns_timeout)
+                ) from None
         if not addresses:
-            raise ValueError("destination could not be resolved")
+            raise ValueError(
+                "destination could not be resolved: the name resolved "
+                "to no address records")
         for address in addresses:
             try:
                 ipaddress.ip_address(address)
@@ -567,7 +577,7 @@ class WebScanner:
             if reason == "destination is excluded":
                 reason = "redirect destination is excluded"
             elif "could not be resolved" in reason:
-                reason = "redirect destination could not be resolved"
+                reason = "redirect " + reason
             return False, reason, []
 
         if next_host == current_host and (
@@ -1266,8 +1276,12 @@ class WebScanner:
                 if server_header and scan_id and not self.offline:
                     try:
                         online = await lookup_with_cache(
-                            self.session, self.db, server_header, stats=self.lookup_stats
+                            self.session, self.db, server_header,
+                            stats=self.lookup_stats,
+                            rate_limiter=self.rate_limiter,
                         )
+                    except asyncio.CancelledError:
+                        raise
                     except Exception as lookup_err:
                         logger.warning(f"Online CVE lookup skipped for {url}: {lookup_err}")
                         online = []
@@ -1294,6 +1308,8 @@ class WebScanner:
                                    format_target(host, port), header_failure)
                 else:
                     self.coverage["web"]["succeeded"] += 1
+            except asyncio.CancelledError:
+                raise
             except Exception as e:
                 self.coverage["web"]["failed"] += 1
                 record_failure(self.coverage, "web", format_target(host, port),
@@ -1418,6 +1434,13 @@ class WebScanner:
                 errors=self.lookup_stats.get("errors", 0),
                 disabled=self.offline,
             )
+            if self.offline:
+                status = {"circl": "disabled", "kev": "disabled",
+                          "epss": "disabled"}
+            else:
+                status = dict(self.lookup_stats.get("source_status") or {})
+            if status:
+                await self.db.record_enrichment_status(scan_id, status)
         except Exception as e:
             logger.warning(f"Could not record online lookup status for scan {scan_id}: {e}")
 

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Optional, List, Dict, Any
 from datetime import datetime, timedelta, timezone
 
+from utils.fs_permissions import ensure_private_file
 from utils.logger import logger
 
 def _parse_timestamp(value: str) -> Optional[datetime]:
@@ -20,7 +21,7 @@ def _parse_timestamp(value: str) -> Optional[datetime]:
 
 
 #: Latest schema version. Bump together with a new MIGRATIONS entry.
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 
 def _parse_scope_json(value):
@@ -65,6 +66,30 @@ def _parse_coverage_json(value):
         return None
     from core.coverage import clean_coverage
     return clean_coverage(parsed)
+
+
+#: Enrichment sources and their recorded outcomes (ENRICH-01).
+ENRICHMENT_SOURCES = ("circl", "kev", "epss")
+ENRICHMENT_STATUSES = ("ok", "unavailable", "disabled")
+
+
+def _parse_enrichment_json(value):
+    """Decode a stored per-source enrichment status; None when absent/bad."""
+    if not value:
+        return None
+    try:
+        parsed = json.loads(value)
+    except (TypeError, ValueError) as exc:
+        logger.warning(f"Ignoring unparseable enrichment_status_json: {exc}")
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    cleaned = {
+        source: parsed[source]
+        for source in ENRICHMENT_SOURCES
+        if parsed.get(source) in ENRICHMENT_STATUSES
+    }
+    return cleaned or None
 
 
 def _clean_notes(notes) -> list:
@@ -148,6 +173,12 @@ async def _migration_5_online_cve_enrichment(connection) -> None:
         await _ensure_column(connection, "online_cves", column, decl)
 
 
+async def _migration_7_enrichment_status(connection) -> None:
+    """Store per-source online enrichment status (ENRICH-01) with the scan."""
+    await _ensure_column(
+        connection, "scans", "enrichment_status_json", "TEXT")
+
+
 #: Ordered migrations: (version, name, coroutine taking a connection).
 MIGRATIONS = (
     (1, "baseline", _migration_1_baseline),
@@ -156,6 +187,7 @@ MIGRATIONS = (
     (4, "scan_notes", _migration_4_scan_notes),
     (5, "online_cve_enrichment", _migration_5_online_cve_enrichment),
     (6, "scan_coverage", _migration_6_scan_coverage),
+    (7, "enrichment_status", _migration_7_enrichment_status),
 )
 
 
@@ -184,6 +216,9 @@ class DatabaseManager:
             # Enable foreign key constraints
             await self.connection.execute("PRAGMA foreign_keys = ON")
             await self.connection.commit()
+            # DATA-01: the database holds scan results; keep it
+            # owner-only on POSIX (best-effort, warns on failure).
+            ensure_private_file(self.db_path)
             logger.info(f"Connected to database at {self.db_path}")
         except Exception as e:
             logger.error(f"Failed to connect to database: {e}")
@@ -237,7 +272,8 @@ class DatabaseManager:
                         operator TEXT,
                         scope_json TEXT,
                         notes_json TEXT,
-                        coverage_json TEXT
+                        coverage_json TEXT,
+                        enrichment_status_json TEXT
                     )
                 """)
 
@@ -438,6 +474,7 @@ class DatabaseManager:
         target = self._backup_path(version)
         if target.exists():
             self._verify_backup(target)
+            ensure_private_file(target)
             logger.debug(f"Pre-migration backup already exists: {target}")
             return
 
@@ -453,6 +490,7 @@ class DatabaseManager:
             finally:
                 source.close()
             self._verify_backup(temporary)
+            ensure_private_file(temporary)
             if target.exists():
                 # Another process won the race; keep theirs (verified),
                 # never overwrite.
@@ -617,6 +655,68 @@ class DatabaseManager:
                 await self.connection.rollback()
                 raise
 
+    async def record_enrichment_status(
+            self, scan_id: int, status: Dict[str, str]) -> Dict[str, str]:
+        """Merge per-source enrichment outcomes into the scan record.
+
+        ENRICH-01: circl/kev/epss each end ``ok``, ``unavailable`` or
+        ``disabled``. Merging keeps the worst outcome per source, so
+        the network and web layers can both report without one
+        layer's success hiding the other's failure. Returns the
+        merged record.
+        """
+        if not self.connection:
+            raise RuntimeError("Database not connected. Call connect() first.")
+        from core.enrichment import merge_source_status
+        async with self._write_lock:
+            try:
+                cursor = await self.connection.execute(
+                    "SELECT enrichment_status_json FROM scans WHERE id = ?",
+                    (scan_id,))
+                row = await cursor.fetchone()
+                merged = _parse_enrichment_json(row[0]) if row else None
+                merged = merge_source_status(dict(merged or {}), status or {})
+                await self.connection.execute(
+                    "UPDATE scans SET enrichment_status_json = ? WHERE id = ?",
+                    (json.dumps(merged, sort_keys=True) if merged else None,
+                     scan_id))
+                await self.connection.commit()
+                return merged
+            except Exception as e:
+                logger.error(
+                    f"Failed to record enrichment status for scan "
+                    f"{scan_id}: {e}")
+                await self.connection.rollback()
+                raise
+
+    async def update_scan_scope(self, scan_id: int,
+                                updates: Dict[str, Any]) -> None:
+        """Merge ``updates`` into the stored scope record (SCOPE-01).
+
+        Used after hostname pinning so ``resolved_addresses`` is
+        recorded from the scanner's pinned answer even when the CLI
+        did not pre-resolve. A missing/corrupt scope starts fresh
+        from the updates alone.
+        """
+        if not self.connection:
+            raise RuntimeError("Database not connected. Call connect() first.")
+        async with self._write_lock:
+            try:
+                cursor = await self.connection.execute(
+                    "SELECT scope_json FROM scans WHERE id = ?", (scan_id,))
+                row = await cursor.fetchone()
+                scope = _parse_scope_json(row[0]) if row else None
+                merged = dict(scope or {})
+                merged.update(updates or {})
+                await self.connection.execute(
+                    "UPDATE scans SET scope_json = ? WHERE id = ?",
+                    (json.dumps(merged, sort_keys=True), scan_id))
+                await self.connection.commit()
+            except Exception as e:
+                logger.error(f"Failed to update scope for scan {scan_id}: {e}")
+                await self.connection.rollback()
+                raise
+
     async def record_scan_notes(self, scan_id: int, notes: List[str]) -> None:
         """Store the limitations of a scan (checks that could not run).
 
@@ -739,7 +839,8 @@ class DatabaseManager:
             cursor = await self.connection.execute(
                 """
                 SELECT id, target_range, status, start_time, end_time, cve_mode, online_status,
-                       hosts_probed, operator, scope_json, notes_json, coverage_json
+                       hosts_probed, operator, scope_json, notes_json, coverage_json,
+                       enrichment_status_json
                 FROM scans
                 WHERE id = ?
                 """,
@@ -760,6 +861,7 @@ class DatabaseManager:
                     "scope": _parse_scope_json(row[9]),
                     "notes": _parse_notes_json(row[10]),
                     "coverage": _parse_coverage_json(row[11]),
+                    "enrichment_status": _parse_enrichment_json(row[12]),
                 }
             return None
         except Exception as e:
