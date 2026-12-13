@@ -6,7 +6,7 @@
 
 [![Python Version](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-972%20passing-brightgreen)](#development-and-testing)
+[![Tests](https://img.shields.io/badge/tests-985%20passing-brightgreen)](#development-and-testing)
 
 SecAppliance is an asynchronous network security scanner designed for authorized vulnerability assessments.
 
@@ -133,15 +133,15 @@ SecAppliance is not on PyPI yet, so install it straight from GitHub.
 the `secappliance` command on your PATH:
 
 ```bash
-pipx install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.3.0
-secappliance --version   # SecAppliance 3.3.0
+pipx install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.3.1
+secappliance --version   # SecAppliance 3.3.1
 ```
 
 Or, inside a virtual environment you manage yourself:
 
 ```bash
-pip install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.3.0
-secappliance --version   # SecAppliance 3.3.0
+pip install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.3.1
+secappliance --version   # SecAppliance 3.3.1
 ```
 
 ### Option B: clone and run from source (for development)
@@ -587,7 +587,7 @@ SecAppliance/
 ├── utils/                       # Logger, network utilities, scope,
 │                                # rate limiting
 │
-├── tests/                       # Offline pytest suite (972 tests)
+├── tests/                       # Offline pytest suite (985 tests)
 │
 ├── docs/
 │   ├── REVIEW_FIXES.md          # Engineering log
@@ -623,7 +623,7 @@ pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest -q
 ```
 
-The test suite contains 972 tests and runs offline without requiring a live network.
+The test suite contains 985 tests and runs offline without requiring a live network.
 
 ### Smoke Tests
 
@@ -656,7 +656,15 @@ For development guidelines and verification details, see:
 
 See [CHANGELOG.md](CHANGELOG.md) for the complete release history.
 
-**Latest documented release: 3.3.0**
+**Latest documented release: 3.3.1**
+
+Version 3.3.1 is a patch release (audits 4 and 5) fixing endpoint
+attribution: findings from a final redirect endpoint no longer
+inherit the original host's IP (FIND-01; per-finding endpoint
+identity, additive schema migration 8), and `target_ip` now records
+the actual connected peer instead of the first validated DNS
+answer, with unknown peers shown explicitly as unknown (FIND-02).
+See [docs/release-notes-v3.3.1.md](docs/release-notes-v3.3.1.md).
 
 Version 3.3.0 is the audit-3 release (Phases I, K, L). Highlights: **TLS probes are pinned to scope-validated addresses** (SEC-04) — certificate inspection, the verified handshake and the protocol/cipher probes previously connected to the hostname and let system DNS answer again at connect time; the validated address set is now preserved per endpoint and every TLS connection is pinned to it with the hostname preserved as SNI/certificate hostname, failing closed (not tested) when no validated set is available; an **https → https redirect now assesses the final TLS endpoint** as well as the original (WEB-04), with findings attributed to the final host and the original URL as context, or a not-tested limitation when the final endpoint is outside the authorized scope/web ports; **report generation streams** (PERF-02) — paginated retrieval, one aggregate pass, then per-format re-streaming (incremental JSON/SARIF, chunked HTML) written atomically in chunks, so a synthetic 5,000-host / 50,000-finding scan generates all three reports (~200 MB of output) with ~62 MB peak process RSS versus ~932 MB of traced allocations on the previous materializing path, with byte-identical output on the same database modulo the generation timestamp; and the **sample report and screenshot were regenerated** from a current loopback fixture scan showing the Risk Index (heuristic) wording. Online CVE lookup remains opt-in (`--online`, since 3.0.0); a default scan makes zero external calls. See [docs/release-notes-v3.3.0.md](docs/release-notes-v3.3.0.md).
 
