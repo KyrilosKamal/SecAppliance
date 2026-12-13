@@ -666,7 +666,7 @@ class HTMLReportGenerator:
                 for candidate in (
                         "auth_failure", "timeout", "connection_failure",
                         "parse_error", "unsupported", "command_failure",
-                        "failed", "permission_denied", "no_service",
+                        "failed", "permission_denied", "no_service", "not_scanned",
                         "skipped"):
                     if candidate in statuses:
                         collection_status = candidate

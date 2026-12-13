@@ -354,9 +354,13 @@ def test_rel02_caller_success_zero_not_failed(workdir, monkeypatch):
         db = await open_db(workdir / f"{result.status}.db")
         try:
             scan_id = await db.create_scan("10.0.0.5")
-            host_id = await db.add_host_with_ports(scan_id, "10.0.0.5",
-                                                   True, "h", [])
+            host_id = await db.add_host_with_ports(
+                scan_id, "10.0.0.5", True, "h",
+                [{"port_number": 22, "protocol": "tcp"}])
             scanner = NetworkScanner(db, discovery=False)
+            # SEC-02: fail-closed collection needs the auth port scanned
+            # and open before the (faked) collector may run.
+            scanner.scanned_ports = {22}
             monkeypatch.setattr(
                 rc.RemoteCollector, "collect_connections",
                 lambda self, *a, **k: result)

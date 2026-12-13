@@ -374,7 +374,7 @@ def scan(
         None, "--discovery-ports", help="Extra ports probed to decide whether a range host is alive (e.g. '2222,8080'). Added to the defaults (22,80,443,445,3389); requested web ports are always probed too. Non-answering does not prove a host is dead."
     ),
     creds_all_hosts: bool = typer.Option(
-        False, "--creds-all-hosts", help="Send credentials to every alive host that exposes the auth service. Required when scanning a range with -u."
+        False, "--creds-all-hosts", help="Send credentials to every alive host that exposes the auth service. Required with -u when the target is a range or a hostname resolving to more than one address."
     ),
     exclude: List[str] = typer.Option(
         [], "--exclude", help="Address or CIDR to leave out of the scan. Repeatable."
@@ -507,14 +507,18 @@ def scan(
         console.print("[red]Error: target is excluded.[/red]")
         raise typer.Exit(code=1)
 
-    # SEC-02: when exclusions or a host cap apply to a hostname target,
-    # resolve it now (once) so validation sees the real addresses; the same
-    # pinned answer is handed to the scanner, so DNS cannot change the
-    # scope between validation and scanning.
+    # SEC-02: when exclusions, a host cap, or credentials apply to a
+    # hostname target, resolve it now (once) so validation sees the real
+    # addresses; the same pinned answer is handed to the scanner, so DNS
+    # cannot change the scope between validation and scanning. With
+    # credentials this is what makes --creds-all-hosts enforceable
+    # against the final resolved set: a hostname resolving to several
+    # addresses needs the opt-in even though the string looks single.
     resolved_targets = None
     resolved_addresses: List[str] = []
     dropped_addresses: List[str] = []
-    if (exclude_networks or max_hosts > 0) and not _is_ip_or_cidr(target):
+    if (exclude_networks or max_hosts > 0 or username) \
+            and not _is_ip_or_cidr(target):
         try:
             resolved = resolve_hostname_addresses(target)
         except OSError as exc:
@@ -529,6 +533,14 @@ def scan(
             console.print(
                 f"[red]Error: target '{target}' resolves only to excluded "
                 f"address(es): {', '.join(resolved) or 'none'}.[/red]"
+            )
+            raise typer.Exit(code=1)
+        if username and not creds_all_hosts and len(allowed) > 1:
+            console.print(
+                f"[red]Error: target '{target}' resolves to "
+                f"{len(allowed)} addresses ({', '.join(allowed)}), so "
+                "credentials would be sent to every host. Pass "
+                "--creds-all-hosts to confirm.[/red]"
             )
             raise typer.Exit(code=1)
         if max_hosts > 0 and len(allowed) > max_hosts:
@@ -594,10 +606,13 @@ def scan(
     # variable first, otherwise prompt without echo.
     credentials = None
     if username and ssh_key is not None:
-        # Key auth: no prompt. The env var, when set, is the key passphrase.
+        # Key auth: no prompt. The env var, when set, is the key
+        # passphrase — stored in its own field (SEC-03), never as the
+        # login password, so it cannot be offered as password auth.
         credentials = {
             "username": username,
-            "password": os.environ.get("SECAPPLIANCE_PASSWORD") or None,
+            "password": None,
+            "passphrase": os.environ.get("SECAPPLIANCE_PASSWORD") or None,
             "auth_type": auth_type.value,
             "key_file": str(ssh_key),
         }
@@ -622,6 +637,7 @@ def scan(
         credentials = {
             "username": username,
             "password": resolved_password,
+            "passphrase": None,
             "auth_type": auth_type.value,
             "key_file": None,
         }

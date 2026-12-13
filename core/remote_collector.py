@@ -118,15 +118,17 @@ def parse_ss_output(text: str) -> List[Dict[str, Any]]:
     return connections
 
 
-def _scrub(text: object, secret: Optional[str]) -> str:
-    """Return ``text`` as a string with ``secret`` removed.
+def _scrub(text: object, *secrets: Optional[str]) -> str:
+    """Return ``text`` as a string with every secret removed.
 
-    Transport exceptions and remote stderr can echo the credential back;
-    they must never reach the log verbatim.
+    Transport exceptions and remote stderr can echo a credential back;
+    they must never reach the log verbatim. Password and SSH key
+    passphrase are separate secrets (SEC-03) and both are scrubbed.
     """
     rendered = str(text)
-    if secret:
-        rendered = rendered.replace(secret, "[redacted]")
+    for secret in secrets:
+        if secret:
+            rendered = rendered.replace(secret, "[redacted]")
     return rendered
 
 
@@ -180,11 +182,12 @@ class CollectionResult(list):
 
 
 def _result(status: str, connections=(), detail: str = "",
-            secret: Optional[str] = None) -> CollectionResult:
+            secret=None) -> CollectionResult:
     rows = list(connections or [])
     if status == "success" and not rows:
         status = "success_empty"
-    return CollectionResult(status, rows, _scrub(detail, secret)[:300])
+    secrets = secret if isinstance(secret, (tuple, list)) else (secret,)
+    return CollectionResult(status, rows, _scrub(detail, *secrets)[:300])
 
 
 def parse_netstat_output(text: str) -> List[Dict[str, Any]]:
@@ -278,7 +281,8 @@ class RemoteCollector:
         self.allow_insecure_winrm_http = allow_insecure_winrm_http
 
     def collect_connections(self, target_ip: str, username: str, password: Optional[str] = None,
-                            auth_type: str = 'winrm', key_file: Optional[str] = None) -> CollectionResult:
+                            auth_type: str = 'winrm', key_file: Optional[str] = None,
+                            passphrase: Optional[str] = None) -> CollectionResult:
         """Collect active connections; see COLLECTION_STATUSES.
 
         The result is a list of connection dicts carrying ``status``
@@ -286,7 +290,8 @@ class RemoteCollector:
         failure class are distinguishable (REL-02).
         """
         if auth_type == 'ssh':
-            return self._collect_ssh(target_ip, username, password, key_file=key_file)
+            return self._collect_ssh(target_ip, username, password,
+                                     key_file=key_file, passphrase=passphrase)
         elif auth_type == 'winrm':
             return self._collect_winrm(target_ip, username, password)
         logger.error(f"Unsupported auth type: {auth_type}")
@@ -313,7 +318,8 @@ class RemoteCollector:
         return status, out, err
 
     def _collect_ssh(self, target_ip: str, username: str, password: Optional[str] = None,
-                     key_file: Optional[str] = None) -> CollectionResult:
+                     key_file: Optional[str] = None,
+                     passphrase: Optional[str] = None) -> CollectionResult:
         """Collect via SSH using paramiko (ss, netstat fallback)."""
         ssh = paramiko.SSHClient()
         try:
@@ -329,12 +335,21 @@ class RemoteCollector:
                         ssh.load_host_keys(known_hosts)
                     except (OSError, paramiko.SSHException) as e:
                         logger.warning(f"Failed to load known_hosts from {known_hosts}: {e}")
-            # Key auth when a key file is given; the password, if any,
-            # is then the key passphrase. Agent/key discovery stays off
-            # so collection never silently uses unrelated identities.
-            ssh.connect(target_ip, username=username, password=password,
-                        key_filename=key_file, look_for_keys=False,
-                        allow_agent=False, timeout=10)
+            # SEC-03: key auth and password auth are mutually exclusive.
+            # With a key file, only passphrase= is passed (for an
+            # encrypted key) and password is not passed at all, so
+            # paramiko can never fall back to password authentication
+            # with the key passphrase. Agent/key discovery stays off so
+            # collection never silently uses unrelated identities.
+            if key_file:
+                ssh.connect(target_ip, username=username,
+                            key_filename=key_file, passphrase=passphrase,
+                            look_for_keys=False, allow_agent=False,
+                            timeout=10)
+            else:
+                ssh.connect(target_ip, username=username, password=password,
+                            look_for_keys=False, allow_agent=False,
+                            timeout=10)
 
             status, output, stderr = self._run_ssh_command(ssh, "ss -tunp")
             if status != 0:
@@ -343,8 +358,8 @@ class RemoteCollector:
                     detail = (f"ss exited {status}: "
                               f"{stderr.strip() or 'no stderr'}")
                     logger.error(f"SSH collection failed on {target_ip}: "
-                                 f"{_scrub(detail, password)}")
-                    return _result(failure, detail=detail, secret=password)
+                                 f"{_scrub(detail, password, passphrase)}")
+                    return _result(failure, detail=detail, secret=(password, passphrase))
                 # INV-03: ss is missing. Fall back to netstat instead of
                 # silently reporting zero connections.
                 n_status, n_output, n_stderr = self._run_ssh_command(
@@ -354,33 +369,33 @@ class RemoteCollector:
                               f"host (ss exit {status}, netstat exit "
                               f"{n_status}: {n_stderr.strip()})")
                     logger.error(f"SSH collection unsupported on "
-                                 f"{target_ip}: {_scrub(detail, password)}")
+                                 f"{target_ip}: {_scrub(detail, password, passphrase)}")
                     return _result("unsupported", detail=detail,
-                                   secret=password)
+                                   secret=(password, passphrase))
                 rows = parse_netstat_output(n_output)
                 if n_output.strip() and not rows and "proto" not in \
                         n_output.lower():
                     return _result("parse_error",
                                    detail="netstat output was not parseable",
-                                   secret=password)
+                                   secret=(password, passphrase))
                 return _result("success", rows,
                                detail="ss unavailable; collected via "
-                                      "netstat fallback", secret=password)
+                                      "netstat fallback", secret=(password, passphrase))
             rows = parse_ss_output(output)
             if output.strip() and not rows and "netid" not in output.lower():
                 return _result("parse_error",
                                detail="ss output was not parseable",
-                               secret=password)
-            return _result("success", rows, secret=password)
+                               secret=(password, passphrase))
+            return _result("success", rows, secret=(password, passphrase))
         except paramiko.AuthenticationException as e:
             logger.error(f"SSH authentication failed on {target_ip}: "
-                         f"{_scrub(e, password)}")
+                         f"{_scrub(e, password, passphrase)}")
             return _result("auth_failure", detail=f"SSH authentication "
-                           f"failed: {e}", secret=password)
+                           f"failed: {e}", secret=(password, passphrase))
         except Exception as e:
             status = _classify_error(e)
             logger.error(f"SSH collection failed on {target_ip}: "
-                         f"{_scrub(e, password)}")
+                         f"{_scrub(e, password, passphrase)}")
             if not self.accept_unknown_hosts and "host key" in str(e).lower():
                 logger.error(
                     f"Unknown host key for {target_ip}. Add it to known_hosts "
@@ -388,7 +403,7 @@ class RemoteCollector:
                     "--accept-unknown-hosts to skip verification."
                 )
             return _result(status, detail=f"SSH collection failed: {e}",
-                           secret=password)
+                           secret=(password, passphrase))
         finally:
             # Close even when connect() failed part-way through negotiation.
             try:

@@ -1283,3 +1283,88 @@ the bare exception, a wrapped `ConnectionRefusedError`, or
 connector errors stay failures. Regression tests construct the real
 `ClientConnectorError` shape (refused -> skipped, timeout -> failed),
 failing before the fix. Version 3.1.1, counts 789.
+
+## Audit-2 Phase E — security (branch `fix/audit2-phase-e-security`)
+
+Tests first: `tests/test_audit_phase_e.py` (32 tests, 25 failing before
+the fix) plus `tests/test_integration_phase_e.py` (1 end-to-end CLI
+test). No live network in tests: scripted resolver + loopback aiohttp
+server for redirects, mocked paramiko, fake collector.
+
+- **SEC-01** (`core/web_scanner.py`): `_redirect_allowed` previously
+  set `addresses = []` for same-host and authorized-hostname hops, so
+  neither the exclusion check nor any pinning applied, and the shared
+  aiohttp session re-resolved at connect time (DNS-rebinding window).
+  Now every hop — and the initial URL — goes through
+  `_validated_addresses`: resolve fresh, reject when any answer is
+  excluded or invalid, return the approved set. `_fetch_headers` uses
+  a per-fetch session whose `TCPConnector` carries a `PinnedResolver`
+  (only the hop's validated addresses; unknown host raises, never
+  system DNS), `use_dns_cache=False`, `force_close=True` so a later
+  hop cannot reuse an earlier hop's connection. The URL hostname is
+  untouched, preserving Host and TLS SNI/certificate hostname.
+  Trade-off: a non-aiohttp `self.session` remains an explicit test
+  seam used as injected; production sessions are created by
+  `__aenter__` and always take the pinned path. Rejected hops keep the
+  existing limitation wording. Tests: authorized hostname resolving to
+  excluded private/loopback/link-local/IPv6-loopback, mixed
+  allowed+excluded answer, same-host answer changing to excluded,
+  validation-vs-connection answer change (resolver called once, Host
+  header preserved, landing reached via the pinned address), initial
+  hostname resolving excluded (never connects), pinned resolver
+  fail-closed for unknown hosts.
+- **SEC-02** (`core/network_scanner.py`, `main.py`, report): the
+  auth-port guard only applied to multi-host scans and only when the
+  auth port had been scanned; otherwise credentials were attempted.
+  Now, for every host: scanned+open proceeds, scanned+closed records
+  `no_service`, not-scanned records `not_scanned` (new status in DB,
+  JSON `collection_status`, HTML template, report priority list, and
+  a scan limitation naming the port). `auth_port_guard` is retained
+  for caller compatibility but no longer disables the guard.
+  `--creds-all-hosts` is enforced twice against the final set: the CLI
+  resolves a credentialed hostname target up front (pinning the
+  answer, exclusions applied) and refuses >1 final address without
+  the flag; `NetworkScanner.scan_targets` re-checks the
+  resolved/pinned expansion (capped count) before scanning anything,
+  so direct API callers get the same protection. Existing tests
+  updated where they asserted the old insecure behaviour:
+  `test_creds_guard` unscanned-port test now expects `not_scanned`
+  with no collector built; `test_rate_limit` and the Phase C
+  caller-status test seed the auth port scanned+open instead of
+  disabling/bypassing the guard.
+- **SEC-03** (`core/remote_collector.py`, `main.py`): the key
+  passphrase travelled in the `password` field and was passed to
+  paramiko as `password=`, enabling password-auth fallback with the
+  passphrase. Credentials now carry separate `password`/`passphrase`
+  fields; key mode passes `passphrase=` and omits `password`
+  entirely, password mode omits `passphrase`. `_scrub`/`_result`
+  accept both secrets so logs and `detail` never contain either.
+  Trade-off: a legacy caller passing the passphrase positionally as
+  `password` with a key file no longer has it used as a passphrase —
+  it must use the explicit field (all internal callers updated).
+  Tests mock paramiko: encrypted-key passphrase, key-only (no
+  password kwarg), password mode (no passphrase kwarg), wrong
+  passphrase -> `auth_failure` with both secrets absent from log and
+  detail, CLI key mode stores the env value as `passphrase` with
+  `password=None`.
+- **DB-01** (`core/database.py`): backup failure previously logged a
+  warning and migrated anyway, and the backup was taken after the
+  `CREATE TABLE IF NOT EXISTS` DDL had already mutated an adopted
+  database. Now the stored version is read without creating anything,
+  and when migrations are pending the backup runs before any DDL; any
+  failure raises `RuntimeError` with the original database and schema
+  version untouched. `_backup_database` writes to a `.tmp` sibling,
+  verifies it (exists, non-empty, `SQLite format 3` header,
+  `PRAGMA quick_check` = ok), then moves it into place; an existing
+  backup is verified and never overwritten, and a corrupt existing
+  backup aborts rather than being trusted or replaced. Tests: backup
+  raising, read-only backup path, corrupt existing backup preserved,
+  retry never overwrites a valid backup, fresh DB unaffected, created
+  backup is verified SQLite containing the original rows.
+- Integration (`tests/test_integration_phase_e.py`): real CLI over
+  loopback with a legacy DB in the data dir — verified backup +
+  migration to current schema, same-host redirect followed to the
+  landing page, single-host credential collection skipped as
+  `not_scanned` (auth port not in `-p`), HTML/JSON/SARIF agree,
+  secret absent from all formats, `--fail-on medium` exits 2 after
+  reports are written. Suite total 822 tests (789 + 33 new).
