@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import Dict, Any
 from jinja2 import Environment, FileSystemLoader
 
+from utils.fs_permissions import atomic_write_text
 from utils.logger import logger
 from utils.net_utils import format_target
 from core.coverage import completeness_summary, failure_notes
@@ -26,6 +27,19 @@ def resource_path(relative_path: str = "") -> Path:
 
 #: Severity buckets, most severe first.
 _SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
+
+#: RISK-01: the gauge is a heuristic index, not a measured risk.
+#: Weights per finding severity; index = min(100, int(1.5 * sum)).
+RISK_INDEX_WEIGHTS = {"CRITICAL": 15, "HIGH": 8, "MEDIUM": 4,
+                      "LOW": 1, "INFO": 0.5}
+RISK_INDEX_NOTE = (
+    "Risk Index (heuristic): min(100, int(1.5 x weighted findings)) "
+    "with weights CRITICAL 15, HIGH 8, MEDIUM 4, LOW 1, INFO 0.5 per "
+    "finding. It is a triage heuristic over the findings that ran, "
+    "not a measured probability or loss expectancy; online CVE "
+    "matches are excluded. Grade: A <20, B 20-39, C 40-59, D 60-79, "
+    "F >=80."
+)
 
 
 def normalize_severity(value) -> str:
@@ -308,7 +322,7 @@ def _hosts_inventory(template_data: dict) -> list:
 def build_json_report(template_data: dict, tool_version: str) -> dict:
     """Build the versioned JSON report from the HTML template data.
 
-    The findings, totals, breakdown and risk score come from the same
+    The findings, totals, breakdown and Risk Index come from the same
     template data the HTML report renders, so the formats can never
     disagree. No credentials exist anywhere in the template data, so none
     can leak into this report.
@@ -329,6 +343,7 @@ def build_json_report(template_data: dict, tool_version: str) -> dict:
             "status": template_data.get("scan_status"),
             "cve_mode": template_data.get("cve_mode"),
             "online_status": template_data.get("online_status"),
+            "enrichment_status": template_data.get("enrichment_status"),
         },
         "summary": {
             "hosts_total": template_data.get("total_hosts"),
@@ -340,7 +355,12 @@ def build_json_report(template_data: dict, tool_version: str) -> dict:
                 severity: (breakdown.get(severity) or {}).get("count", 0)
                 for severity in _SEVERITIES
             },
+            # risk_score is the historical field; risk_index is the
+            # RISK-01 name for the same heuristic value (additive).
             "risk_score": template_data.get("risk_score"),
+            "risk_index": template_data.get("risk_score"),
+            "risk_index_note": RISK_INDEX_NOTE,
+            "enrichment_status": template_data.get("enrichment_status"),
             "risk_grade": template_data.get("risk_grade"),
             "risk_level": template_data.get("risk_level"),
             "report_state": template_data.get("report_state"),
@@ -485,6 +505,7 @@ def build_sarif_report(template_data: dict, tool_version: str) -> dict:
                 "completeness": template_data.get("completeness_text"),
                 "exposureFindingsCount": template_data.get(
                     "exposure_findings_count"),
+                "enrichmentStatus": template_data.get("enrichment_status"),
             },
         }],
     }
@@ -807,7 +828,7 @@ class HTMLReportGenerator:
         # deliberately excluded from totals/score: they are OSINT context,
         # not observed findings. High-confidence online matches DO join
         # SARIF and the --fail-on gate via gate_findings (CVE-01).
-        weights = {"CRITICAL": 15, "HIGH": 8, "MEDIUM": 4, "LOW": 1, "INFO": 0.5}
+        weights = RISK_INDEX_WEIGHTS
         total_score = sum(weights[finding["severity"]] for finding in findings)
 
         # Calculate score (cap at 100)
@@ -882,6 +903,15 @@ class HTMLReportGenerator:
                 "credentialed": "Yes" if raw_scope.get("credentialed") else "No",
                 "authorized": "Yes" if raw_scope.get("authorized") else "No",
                 "insecure": ", ".join(insecure) if insecure else "None",
+                # SCOPE-01: full port list + force + pinned addresses.
+                "ports": ", ".join(
+                    str(port) for port in (raw_scope.get("ports") or []))
+                    or f"{raw_scope.get('ports_count') or 0} port(s) "
+                       "(list not recorded)",
+                "force": "Yes" if raw_scope.get("force") else "No",
+                "resolved_addresses": ", ".join(
+                    raw_scope.get("resolved_addresses") or []) or "n/a",
+                "dns_timeout": raw_scope.get("dns_timeout"),
             }
 
         # CVE-04: product-only online matches are informational. The
@@ -933,6 +963,31 @@ class HTMLReportGenerator:
             f"{error}. The affected checks were not run."
             for error in getattr(self, 'signature_errors', [])
         ] + list(failure_notes(coverage)) + [WEB_COVERAGE_NOTE]:
+            if note not in scan_notes:
+                scan_notes.append(note)
+
+        # ENRICH-01: per-source online status. Old scans have none
+        # recorded; offline scans are disabled by construction, and
+        # an online scan without a record says so rather than
+        # implying every source answered.
+        enrichment_status = scan_data.get("enrichment_status")
+        if not enrichment_status:
+            if (scan_data.get("cve_mode") or "offline") == "offline":
+                enrichment_status = {"circl": "disabled", "kev": "disabled",
+                                     "epss": "disabled"}
+            else:
+                enrichment_status = None
+        if enrichment_status and any(
+                value == "unavailable"
+                for value in enrichment_status.values()):
+            labels = {"circl": "CIRCL", "kev": "KEV", "epss": "EPSS"}
+            note = (
+                "Online enrichment sources: " + ", ".join(
+                    f"{labels[source]} {enrichment_status.get(source, 'unknown')}"
+                    for source in ("circl", "kev", "epss"))
+                + ". Unavailable sources contributed no data; absence "
+                  "of their findings is not a clean result."
+            )
             if note not in scan_notes:
                 scan_notes.append(note)
 
@@ -992,6 +1047,8 @@ class HTMLReportGenerator:
             # default (v3.0.0); online lookups happen only with --online.
             "cve_mode": scan_data.get("cve_mode") or "offline",
             "online_status": scan_data.get("online_status"),
+            "enrichment_status": enrichment_status,
+            "risk_index_note": RISK_INDEX_NOTE,
             "recommendations": recommendations,
             "report_generated_date": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "assessor": "SecAppliance Automated Scanner"
@@ -1028,20 +1085,23 @@ class HTMLReportGenerator:
                     template = self.env.get_template("executive_report.html")
                     content = template.render(**template_data)
                     path = stem.with_suffix(".html")
-                    with open(path, "w", encoding="utf-8") as f:
-                        f.write(content)
+                    # Atomic + owner-only (DATA-01): a failed write
+                    # never leaves a truncated final report.
+                    atomic_write_text(path, content)
                 elif fmt == "json":
                     path = stem.with_suffix(".json")
-                    with open(path, "w", encoding="utf-8") as f:
-                        json.dump(build_json_report(template_data, tool_version),
-                                  f, indent=2)
-                        f.write("\n")
+                    atomic_write_text(
+                        path,
+                        json.dumps(
+                            build_json_report(template_data, tool_version),
+                            indent=2) + "\n")
                 elif fmt == "sarif":
                     path = stem.with_suffix(".sarif")
-                    with open(path, "w", encoding="utf-8") as f:
-                        json.dump(build_sarif_report(template_data, tool_version),
-                                  f, indent=2)
-                        f.write("\n")
+                    atomic_write_text(
+                        path,
+                        json.dumps(
+                            build_sarif_report(template_data, tool_version),
+                            indent=2) + "\n")
                 else:
                     raise ValueError(f"unknown report format: {fmt!r}")
                 paths[fmt] = str(path)

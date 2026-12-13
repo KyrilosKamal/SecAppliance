@@ -181,12 +181,19 @@ def build_scope(*, target: str, exclude, max_hosts: int, rate: float,
                 authorized: bool, web_ports, ports_count: int,
                 allow_insecure_winrm_http: bool, accept_invalid_certs: bool,
                 accept_unknown_hosts: bool, resolved_addresses=None,
-                discovery_ports=()) -> dict:
+                discovery_ports=(), ports=(), force: bool = False,
+                dns_timeout=None) -> dict:
     """Build the scope record stored with a scan.
 
     Contains only scan parameters: never credentials, never the username, never
     anything read from the environment beyond these explicit arguments.
+
+    SCOPE-01: the full network port list (``ports``, additive beside
+    the historical ``ports_count``), the ``force`` flag and the DNS
+    timeout are recorded, so the report shows exactly what was asked
+    for — a count alone cannot reproduce a scan.
     """
+    port_list = [int(port) for port in ports]
     return {
         "target": target,
         "exclude": list(exclude or []),
@@ -200,7 +207,13 @@ def build_scope(*, target: str, exclude, max_hosts: int, rate: float,
         "creds_all_hosts": bool(creds_all_hosts),
         "authorized": bool(authorized),
         "web_ports": [int(port) for port in web_ports],
-        "ports_count": int(ports_count),
+        # Full network port list (SCOPE-01); ports_count is kept for
+        # readers of older records and equals len(ports) when recorded.
+        "ports": port_list,
+        "ports_count": int(ports_count) if not port_list else len(port_list),
+        "force": bool(force),
+        "dns_timeout": (float(dns_timeout)
+                        if dns_timeout is not None else None),
         "allow_insecure_winrm_http": bool(allow_insecure_winrm_http),
         "accept_invalid_certs": bool(accept_invalid_certs),
         "accept_unknown_hosts": bool(accept_unknown_hosts),

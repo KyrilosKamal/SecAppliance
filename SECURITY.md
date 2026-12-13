@@ -73,7 +73,12 @@ Everything stays on the operator's machine:
   `%LOCALAPPDATA%\SecAppliance\SecAppliance` on Windows — the doubled segment
   is a known platformdirs quirk tracked in `docs/TODO.md`), falling back to
   `~/.secappliance`, then a temporary directory, with each fallback logged.
-  Created directories use mode `0700` on POSIX.
+  Created directories use mode `0700` on POSIX; an existing directory
+  with broader permissions is tightened to `0700` best-effort, with a
+  warning when it cannot be. The database, backups, log, enrichment
+  caches and reports are kept owner-only (`0600`) on POSIX where
+  feasible; on Windows NTFS ACLs govern. Reports are written
+  atomically (temporary file + rename).
 - **Contents:** the SQLite database (`secappliance.db`: scans, scope record,
   hosts, ports/banners, findings, online CVEs, coverage counters and scan
   limitations), the log (`secappliance.log`), migration backups

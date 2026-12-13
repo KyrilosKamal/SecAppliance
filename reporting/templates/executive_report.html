@@ -60,6 +60,10 @@
                     <tr><th>Credentialed</th><td>{{ scope.credentialed }}</td></tr>
                     <tr><th>Authorization attested</th><td>{{ scope.authorized }}</td></tr>
                     <tr><th>Insecure options used</th><td>{{ scope.insecure }}</td></tr>
+                    <tr><th>Network ports</th><td>{{ scope.ports }}</td></tr>
+                    <tr><th>Force (oversized range/workload allowed)</th><td>{{ scope.force }}</td></tr>
+                    <tr><th>Resolved addresses (pinned)</th><td>{{ scope.resolved_addresses }}</td></tr>
+                    {% if scope.dns_timeout %}<tr><th>DNS timeout (s)</th><td>{{ scope.dns_timeout }}</td></tr>{% endif %}
                 </tbody>
             </table>
             {% else %}
@@ -79,7 +83,8 @@
                             <div class="gauge-track">
                                 <div class="gauge-fill" style="width: {{ risk_percentage }}%;"></div>
                             </div>
-                            <div class="gauge-label">Risk Score: {{ risk_score }}/100</div>
+                            <div class="gauge-label">Risk Index (heuristic): {{ risk_score }}/100</div>
+                            {% if risk_index_note %}<div class="gauge-label">{{ risk_index_note }}</div>{% endif %}
                             {% if completeness_text %}<div class="gauge-label completeness">{{ completeness_text }}</div>{% endif %}
                             {% if exposure_findings_count is defined %}<div class="gauge-label">Port-exposure findings (source: exposure): {{ exposure_findings_count }} of {{ total_vulnerabilities }} total{% if exposure_breakdown %} (Critical {{ exposure_breakdown.CRITICAL }}, High {{ exposure_breakdown.HIGH }}, Medium {{ exposure_breakdown.MEDIUM }}, Low {{ exposure_breakdown.LOW }}, Info {{ exposure_breakdown.INFO }}){% endif %}. Exposure means the port was reachable; protocol configuration was not verified.</div>{% endif %}
                         </div>
@@ -241,7 +246,8 @@
         <section class="cve-details">
             <h2 class="section-title">Online CVE Findings (CIRCL)</h2>
             <p class="no-traffic-text">Product and version matches resolved online against the CIRCL Vulnerability-Lookup API. This is an additional layer; the offline signature mapping above remains authoritative.</p>
-            <p class="no-traffic-text">Online CVE matches are shown for context and are not included in the risk score or vulnerability totals. The Online CVEs KPI counts confirmed version matches only; product-only matches are informational (the record carried no machine-readable version data) and are counted separately.</p>
+            {% if enrichment_status %}<p class="no-traffic-text">Online enrichment sources: CIRCL {{ enrichment_status.circl or 'unknown' }}, KEV {{ enrichment_status.kev or 'unknown' }}, EPSS {{ enrichment_status.epss or 'unknown' }}.</p>{% endif %}
+            <p class="no-traffic-text">Online CVE matches are shown for context and are not included in the Risk Index (heuristic) or vulnerability totals. The Online CVEs KPI counts confirmed version matches only; product-only matches are informational (the record carried no machine-readable version data) and are counted separately.</p>
             {% if cve_mode == 'offline' or online_status == 'disabled' %}
             <div class="no-traffic-container">
                 <p class="no-traffic-text"><strong>Offline mode.</strong> Online CVE/KEV/EPSS sources were not queried for this scan (the v3.0.0 default), so no banner data left the machine. Findings above come from the local signature database only; absence of online findings is not a clean result. Pass --online to enable enrichment.</p>

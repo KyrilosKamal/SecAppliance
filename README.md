@@ -46,7 +46,7 @@ It discovers live hosts, scans ports, grabs service banners, checks web services
 
 ### Scanning Engine
 - **Asynchronous scanning:** Host discovery followed by a bounded worker pool for scanning ports and hosts.
-- **Rate limiting:** `--rate` controls the maximum number of new connection attempts per second.
+- **Rate limiting:** `--rate` controls the maximum number of new connection attempts per second, including online enrichment requests (CIRCL/KEV/EPSS) and credentialed collection.
 - **Host discovery:** Identifies responsive hosts before scanning their services.
 
 ### Web and TLS Security Checks
@@ -68,8 +68,8 @@ Host scans and web assessments are counted (attempted / succeeded / failed /
 skipped, with affected targets and reasons). Any failure makes the scan status
 **`partial`** instead of `completed`, and a coverage/completeness line beside
 the risk gauge states what was actually assessed (probed / alive / failed /
-skipped-not-testable, offline or online). Failures never change the risk
-score — they shrink what the score covers, and the report says so. Scans
+skipped-not-testable, offline or online). Failures never change the Risk
+Index (heuristic) — they shrink what it covers, and the report says so. Scans
 recorded before this accounting report completeness as unknown.
 
 ### Vulnerability Detection
@@ -90,7 +90,7 @@ recorded before this accounting report completeness as unknown.
 - Reports document the scan scope and operator without storing credentials.
 
 ### Executive HTML Reporting
-- One findings list drives the totals, breakdown, and risk score.
+- One findings list drives the totals, breakdown, and Risk Index (heuristic).
 - Recommendations are grouped by issue and affected `ip:port` targets.
 - Remediation guidance is included with findings.
 
@@ -245,7 +245,8 @@ From a source checkout without installing, `python main.py [OPTIONS]` is equival
 | `--exclude` | str | Address or CIDR to exclude (repeatable) | None |
 | `--max-hosts` | int | Refuse scans exceeding this number of hosts | `0` (unlimited) |
 | `--i-have-authorization` | bool | Attest authorization for scanning targets outside internal ranges | False |
-| `--rate` | float | Maximum new outbound connection attempts per second across the run | `0` (unlimited) |
+| `--rate` | float | Maximum new outbound connection attempts per second across the run, including CIRCL/KEV/EPSS enrichment requests and credentialed collection | `0` (unlimited) |
+| `--dns-timeout` | float | Seconds to wait for one DNS lookup, forward (hostname pinning, redirect scope checks, CLI pre-resolution) or reverse (must be > 0) | `2.0` |
 | `--operator` | str | Operator name recorded in the report | Current OS user |
 | `--format` | `html` \| `json` \| `sarif` \| `all` | Report format(s) to write | `html` |
 | `--fail-on` | `critical` \| `high` \| `medium` \| `low` | Exit with code 2 after writing reports if any finding is at or above this severity | None |
@@ -459,7 +460,15 @@ SSH collection checks the `ss` exit status and stderr and falls back to
 connections is `[]`, and a failing `Get-NetTCPConnection` is classified,
 never a silent empty success.
 
-> **Risk scoring:** Online CVE matches are provided for context and are not included in risk scores or totals.
+> **Risk Index (heuristic):** `min(100, int(1.5 × Σ weights))` over the
+> canonical findings, with weights CRITICAL 15, HIGH 8, MEDIUM 4, LOW 1,
+> INFO 0.5 per finding. Grade: A <20, B 20–39, C 40–59, D 60–79, F ≥80.
+> It is a triage heuristic over the checks that ran — not a measured
+> probability or loss expectancy — and the completeness line beside it
+> states what was actually assessed. Online CVE matches are provided for
+> context and are not included in the Risk Index or totals. JSON keeps
+> the historical `risk_score` field and adds the same value as
+> `risk_index`.
 
 ---
 
@@ -476,12 +485,15 @@ same `Report_<scan_id>_<timestamp>` stem:
 | `sarif` | `Report_<id>_<timestamp>.sarif` | SARIF 2.1.0 for GitHub code scanning / CI dashboards |
 
 All formats are built from the same findings list, so totals, severity
-breakdown and risk score always agree. No format contains credentials.
+breakdown and Risk Index always agree. No format contains credentials.
+Reports are written atomically (temporary file + rename, owner-only
+`0600` on POSIX), so a failed write never leaves a truncated report.
 
 **JSON** carries the scan metadata (id, target, operator, recorded scope,
 start/end, status — `partial` when any check failed), a summary (hosts
-alive/probed, open ports, total findings, severity breakdown, risk
-score/grade, exposure subtotal, confirmed vs product-only online CVE
+alive/probed, open ports, total findings, severity breakdown, Risk
+Index (`risk_score` + `risk_index` alias)/grade, per-source enrichment
+status (`enrichment_status`: circl/kev/epss ok/unavailable/disabled), exposure subtotal, confirmed vs product-only online CVE
 counts, coverage counters and the completeness line), the findings,
 recommendations, offline and online CVE findings, scan limitations,
 collection status, and the hosts/ports inventory. Adding these summary
@@ -503,7 +515,9 @@ written, the process exits with code **2** if any finding is at or above
 the threshold, and 0 otherwise. High-confidence online CVE version-range
 matches count toward the gate and appear in SARIF; low-confidence
 product-only matches are informational and never gate. Online CVEs remain
-excluded from report totals and the risk score.
+excluded from report totals and the Risk Index. Cancelling a scan
+(Ctrl-C) records it as `cancelled` with the coverage gathered so far,
+generates no report, and exits with code **130**.
 
 ---
 
@@ -617,13 +631,13 @@ Understanding the scanner's limitations is important when interpreting results.
 
 ### 1. Scanning Limitations
 
-- **Discovery relies on probe ports.** A host whose firewall drops every probe port is skipped; non-answering does not prove a host is dead, and the report says so. Requested web ports are always probed; add more with `--discovery-ports`, or use `--no-discovery`. Overlapping targets are deduplicated by address, and a workload estimate (hosts × ports, with the `--rate` floor) is printed before every scan; estimates above 10,000,000 attempts need `--force`.
+- **Discovery relies on probe ports.** A host whose firewall drops every probe port is skipped; non-answering does not prove a host is dead, and the report says so. Requested web ports are always probed; add more with `--discovery-ports`, or use `--no-discovery`. Overlapping targets are deduplicated by address, and a workload estimate is printed before every scan. It is approximate, not an upper bound: it counts port attempts, discovery, web fetches, redirect hops (up to 5 per fetch), TLS fan-out (approx. 11 handshakes per TLS web port), credentialed collection and online enrichment, with the `--rate` floor; estimates above 10,000,000 attempts need `--force`, so the gate now trips earlier than the old hosts × ports math for web/TLS-heavy scans.
 - **Windows firewall behavior:** Windows often drops SYN packets to closed ports instead of resetting them. This is why the default discovery timeout is 2.0 seconds.
 - **TCP only:** UDP scanning and OS fingerprinting are not supported.
 - **Passive banner grabbing:** Banner grabbing on non-HTTP ports is passive. Service identification relies on the banner and port number.
 - **HTTP/HTTPS detection:** Ports 443 and 8443 are assumed to use TLS. Other web ports receive a short TLS handshake probe, adding one extra handshake per non-standard port.
-- **Rate limiting scope:** `--rate` limits connection attempts, not packets. Reverse DNS, scope-checked redirect hops, CIRCL lookups, and internal operations of `paramiko`/`pywinrm` are not throttled.
-- **Reverse DNS:** Lookups are bounded and run in a daemon thread. Threads can outlive a timeout but never block process exit.
+- **Rate limiting scope:** `--rate` limits connection attempts, not packets. It covers port/discovery/web/TLS probes, redirect hops, credentialed collection connections, and CIRCL/KEV/EPSS enrichment requests (cache hits make no request). DNS lookups and internal operations of `paramiko`/`pywinrm` after connecting are not throttled.
+- **DNS:** Forward and reverse lookups are bounded by `--dns-timeout` (default 2.0s) and run off the event loop in a daemon thread. Threads can outlive a timeout but never block process exit. Timeout, NXDOMAIN (name does not exist), no address records, and resolver failure are reported distinctly.
 
 **Example scan duration:**
 
@@ -712,7 +726,8 @@ Before running SecAppliance, understand the following behaviors:
 - **Online CVE lookup is opt-in (`--online`, since v3.0.0).** Only then are vendor/product identifiers parsed from banners sent to `vulnerability.circl.lu` (version matched locally), the CISA KEV catalog downloaded, and matched CVE IDs sent to FIRST EPSS. A default scan sends nothing externally. Exact endpoints, data sent, caches and credential handling are documented in [SECURITY.md](SECURITY.md).
 - **Reports contain metadata.** The operator name, scan scope, and discovered hosts are included. Treat generated reports as confidential.
 - **Database migrations create backups.** Existing databases are migrated and backed up the first time a newer version opens them. Backups use the `<name>.bak-v<N>` naming format and are stored next to the database.
-- **Risk scores can change between versions.** Totals and risk scores may differ as new checks add findings.
+- **Risk Index values can change between versions.** Totals and the heuristic index may differ as new checks add findings.
+- **Scan data permissions:** On POSIX the data directory is kept owner-only (`0700`, tightened with a warning when it pre-exists with broader permissions) and the database, backups, log, caches and reports are owner-only (`0600`) where feasible. On Windows these mode bits are a no-op and NTFS ACLs govern.
 - **Insecure options should be used carefully.** Options such as `--accept-unknown-hosts` and `--accept-invalid-certs` weaken validation.
 
 ---

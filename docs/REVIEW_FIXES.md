@@ -1482,3 +1482,122 @@ unchanged under the new rules.
   CVE-2021-41773, redirect limitation in every format, and
   `--fail-on medium` exits 2 after reports are written. Suite total
   899 tests (822 + 77 new).
+
+## Audit-2 Phase G — reliability (branch `fix/audit2-phase-g-reliability`)
+
+Tests first: `tests/test_audit_phase_g.py` (30 tests) plus
+`tests/test_integration_phase_g.py` (1 end-to-end CLI test). No live
+network in tests: fake resolvers/sessions, monkeypatched chmod/replace,
+loopback servers only. Old-behaviour tests updated, none weakened:
+Phase D estimate math (PERF-01 classes), scope-record exact key set
+(SCOPE-01 fields), schema version 6 → 7 (ENRICH-01 column), the
+three CLI pre-resolution fakes are now async (NET-01 bounded
+helper), lookup fakes accept the new `rate_limiter` keyword, the
+cache-hit stats assertion includes `source_status`, and the online
+note wording follows the Risk Index rename. Full suite: 930 passed
+(899 + 31 new), run in chunks in this environment.
+
+- **Cancellation** (`main.py`, both scanners): Ctrl-C previously
+  exited 0 and a `CancelledError` inside `run_scan` fell into the
+  generic handler and was recorded `failed`. Now
+  `KeyboardInterrupt`/`CancelledError` persist coverage and
+  limitations as far as known (shielded writes), the pinned resolved
+  addresses and per-source enrichment status, then status
+  `cancelled`; no report is generated (the safer choice — a report
+  labelled cancelled could still be read as results; the DB record
+  and limitation state the cancellation), the message says so, and
+  the process exits 130. Swallow points that caught
+  `CancelledError` as a generic `Exception` (reverse DNS, discovery
+  and port probes, banner grab, credentialed collection, host store,
+  web TLS probe and per-port web assessment, enrichment) now
+  re-raise it. Interruption during report generation also marks the
+  scan cancelled; atomic writes (below) mean no truncated file, and
+  any format completed before the interrupt belongs to a scan whose
+  record says cancelled.
+- **NET-01** (`utils/net_utils.py`, both scanners, `main.py`): every
+  forward lookup is bounded by `--dns-timeout` (new flag, default
+  2.0s, the existing scanner `dns_timeout` setting shared with
+  reverse DNS) via `asyncio.wait_for` around
+  `resolve_forward_addresses` — hostname pinning
+  (`NetworkScanner._resolve_once`), web scope checks
+  (`WebScanner._resolve_for_scope`, new `dns_timeout` parameter) and
+  CLI pre-resolution (now `resolve_hostname_addresses_async`, run
+  non-blocking instead of a blocking `getaddrinfo`). The default
+  path runs `getaddrinfo` in a daemon thread so a hung resolver
+  cannot delay exit. `dns_failure_reason` distinguishes timeout /
+  NXDOMAIN (name does not exist) / no address records / resolver
+  failure in scanner limitations, redirect rejection reasons and
+  CLI errors; an empty answer is "no address records", never a
+  generic failure.
+- **DATA-01** (`utils/fs_permissions.py`, `main.py`,
+  `core/database.py`, `utils/logger.py`, `core/enrichment.py`,
+  `core/report_generator.py`): `mkdir(mode=0o700)` did nothing for a
+  pre-existing data directory. Existing directories are now
+  validated and tightened to `0700` on POSIX, best-effort with a
+  warning naming the path and modes when chmod fails or does not
+  take; the database file, migration backups, log file, enrichment
+  caches and reports are tightened/written `0600`. Windows is a
+  graceful no-op (NTFS ACLs govern). The operator-chosen report
+  directory itself is not chmodded — only the files written into it.
+- **SCOPE-01** (`utils/scope.py`, `main.py`, report): the scope
+  record gains additive `ports` (the full network port list;
+  `ports_count` kept), `force` and `dns_timeout`.
+  `resolved_addresses` is always recorded for hostname targets:
+  after the network scan the CLI merges the scanner's pinned
+  addresses into the stored scope (`DatabaseManager.update_scan_scope`),
+  including on the cancellation path, so it no longer depends on
+  CLI pre-resolution having run. The HTML scope table shows the
+  port list, force flag, pinned addresses and DNS timeout.
+- **Atomic report writes** (`utils/fs_permissions.atomic_write_text`):
+  HTML/JSON/SARIF content is built in memory, written to a
+  temporary file in the same directory, fsynced, chmodded `0600`
+  and `os.replace`d into place; enrichment caches use the same
+  helper. A simulated replace failure leaves the previous complete
+  file (or no file) and no temporary leftovers — tested at the
+  helper and through `generate_reports`.
+- **ENRICH-01** (`utils/single_flight.py`, `core/online_cve.py`,
+  `core/enrichment.py`, `core/database.py` migration 7, report):
+  concurrent cache misses collapse into one external request —
+  CIRCL keyed by (database, banner key), KEV by cache directory,
+  EPSS by (cache directory, CVE set) — with waiters shielded from
+  each other's cancellation and each receiving its own findings
+  copy. Per-source status (`circl`/`kev`/`epss`:
+  ok/unavailable/disabled, worst outcome wins on merge) is recorded
+  by both scanners (and on cancellation), stored in
+  `scans.enrichment_status_json`, and shown in the HTML online
+  section, JSON `enrichment_status` (scan + summary), SARIF run
+  properties, and as a limitation whenever a source is unavailable.
+  Offline scans record all three `disabled`; pre-migration scans
+  report disabled when offline and unknown when online, never an
+  invented ok. Cache hits record ok (the sources produced the data
+  when fetched) and make no request.
+- **RISK-01** (`core/report_generator.py`, template, `README.md`,
+  `core/coverage.py`): the gauge is renamed **Risk Index
+  (heuristic)**; the formula `min(100, int(1.5 × Σ weights))` with
+  weights CRITICAL 15 / HIGH 8 / MEDIUM 4 / LOW 1 / INFO 0.5 and the
+  grade bands are published in the README and under the gauge, and
+  the completeness line uses the same name. JSON keeps `risk_score`
+  and adds the additive `risk_index` alias plus `risk_index_note`;
+  SARIF gains only the enrichment-status property. Values are
+  unchanged.
+- **PERF-01** (`main.py`, `core/online_cve.py`,
+  `core/enrichment.py`): `estimate_workload` no longer claims an
+  upper bound. It counts port, discovery, web, redirect-hop (5 per
+  fetch), TLS fan-out (approx. 11 handshakes per web port:
+  certificate + 4 protocol + 6 cipher-group probes), credentialed
+  (1/host) and enrichment (approx. 1 CIRCL lookup per host + 1 per
+  web port + KEV + EPSS) attempts, and the CLI prints the breakdown
+  labelled "approximate, not an upper bound". The 10,000,000
+  `--force` gate keeps its threshold but trips earlier for
+  web/TLS-heavy scans than the old hosts × ports math — noted in
+  the changelog and README. `--rate` now covers enrichment: every
+  actual CIRCL/KEV/EPSS request acquires the shared limiter (cache
+  hits and single-flight waiters acquire nothing); credentialed
+  collection already acquired it. DNS lookups remain unthrottled
+  and the README/help say so.
+- Integration (`tests/test_integration_phase_g.py`): real CLI over
+  loopback against `localhost` (no pre-resolution trigger) with
+  `--force --format all --fail-on low` exits 2; scope carries the
+  full ports, force, DNS timeout and pinned loopback addresses;
+  reports are complete, `0600`, with no temp leftovers; Risk Index
+  alias/note and disabled enrichment status agree across formats.

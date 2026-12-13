@@ -194,7 +194,7 @@ def test_cve03_no_cap_no_note():
 
 
 def test_cve03_web_scanner_records_truncation_limitation(workdir, monkeypatch):
-    async def fake_lookup(session, db, banner, stats=None):
+    async def fake_lookup(session, db, banner, stats=None, **kwargs):
         stats["records_returned"] = MAX_RESULTS
         stats["cap_hit"] = 1
         stats["cap_limit"] = MAX_RESULTS
@@ -219,7 +219,7 @@ def test_cve03_web_scanner_records_truncation_limitation(workdir, monkeypatch):
 
 
 def test_cve03_network_scanner_records_truncation_limitation(monkeypatch):
-    async def fake_lookup(session, db, banner, stats=None):
+    async def fake_lookup(session, db, banner, stats=None, **kwargs):
         stats["records_returned"] = MAX_RESULTS
         stats["cap_hit"] = 1
         stats["cap_limit"] = MAX_RESULTS

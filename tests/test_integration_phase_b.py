@@ -53,7 +53,7 @@ def _recently_expired_tls_context(workdir):
 
 
 def test_integration_phase_b_pipeline(monkeypatch, workdir):
-    async def fake_online(session, db, banner, stats=None):
+    async def fake_online(session, db, banner, stats=None, **kwargs):
         return [
             {"cve_id": "CVE-2099-0001", "summary": "synthetic critical",
              "severity": "CRITICAL", "cvss_score": 9.8,
@@ -63,7 +63,7 @@ def test_integration_phase_b_pipeline(monkeypatch, workdir):
              "match_type": "product", "confidence": "low"},
         ]
 
-    async def no_online(session, db, banner, stats=None):
+    async def no_online(session, db, banner, stats=None, **kwargs):
         return []
 
     monkeypatch.setattr(web_module, "lookup_with_cache", fake_online)

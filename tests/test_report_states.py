@@ -14,8 +14,9 @@ NO_PORTS = ("No open ports were found in the scanned port range. "
 NO_FINDINGS = ("No findings were produced by the checks SecAppliance ran. "
                "Coverage is limited to the scanned ports and the built-in checks.")
 PARTIAL = "This scan did not complete; results are partial."
+# Phase G (RISK-01): "risk score" presentation renamed Risk Index.
 ONLINE_NOTE = ("Online CVE matches are shown for context and are not included in "
-               "the risk score or vulnerability totals.")
+               "the Risk Index (heuristic) or vulnerability totals.")
 EMPTY_TEXTS = (NO_HOSTS, NO_PORTS, NO_FINDINGS)
 
 
