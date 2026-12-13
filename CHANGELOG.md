@@ -7,6 +7,13 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
 
 ## [Unreleased]
 
+## [3.2.0] - 2026-12-13
+
+Security and reliability release: audit-2 Phases E–H (security
+hardening, detection correctness, reliability, packaging). Default
+scans still make zero external calls; online CVE lookup remains
+opt-in (`--online`).
+
 ### Fixed
 - **Audit-2 Phase H — packaging, data directory, exit codes**
   (external audit, verified in code):

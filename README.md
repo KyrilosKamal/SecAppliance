@@ -84,7 +84,7 @@ recorded before this accounting report completeness as unknown.
 - Guards prevent credentials from being sent across an entire IP range accidentally.
 
 ### Scope and Accountability
-- `--exclude` excludes addresses or CIDR ranges, including resolved addresses of hostname targets: hostnames resolve once, excluded addresses are dropped, and connections are pinned to the approved IPs (Host/SNI use the pinned address — virtual-hosted sites may return their default vhost).
+- `--exclude` excludes addresses or CIDR ranges, including resolved addresses of hostname targets: hostnames resolve once, excluded addresses are dropped, and connections are pinned to the approved IPs, with the URL hostname preserved for the Host header and TLS SNI, so virtual-hosted sites answer for the requested name.
 - `--max-hosts` limits the number of hosts scanned.
 - `--i-have-authorization` records an authorization attestation.
 - `--operator` records the operator's name in the report.
@@ -133,15 +133,15 @@ SecAppliance is not on PyPI yet, so install it straight from GitHub.
 the `secappliance` command on your PATH:
 
 ```bash
-pipx install git+https://github.com/KyrilosKamal/SecAppliance.git
-secappliance --version
+pipx install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.2.0
+secappliance --version   # SecAppliance 3.2.0
 ```
 
 Or, inside a virtual environment you manage yourself:
 
 ```bash
-pip install git+https://github.com/KyrilosKamal/SecAppliance.git
-secappliance --version
+pip install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.2.0
+secappliance --version   # SecAppliance 3.2.0
 ```
 
 ### Option B: clone and run from source (for development)
@@ -467,7 +467,9 @@ in the report and JSON (`collection_status`):
 - `success_empty` — collection ran and observed zero connections (not a failure)
 - `auth_failure`, `connection_failure`, `permission_denied`, `unsupported`,
   `parse_error`, `timeout`, `command_failure` — classified failures
-- `skipped`, `no_service`, `no_data`, `failed` (legacy/generic)
+- `no_service` — auth port scanned and closed; nothing sent
+- `not_scanned` — auth port never scanned; nothing sent (fail-closed)
+- `skipped`, `no_data`, `failed` (legacy/generic)
 
 SSH collection checks the `ss` exit status and stderr and falls back to
 `netstat` when `ss` is missing; WinRM forces array output so zero
@@ -654,9 +656,9 @@ For development guidelines and verification details, see:
 
 See [CHANGELOG.md](CHANGELOG.md) for the complete release history.
 
-**Latest documented release: 3.1.1**
+**Latest documented release: 3.2.0**
 
-Version 3.1.1 is a patch on the 3.1.0 audit-hardening release: a closed uncovered web port (8080/8443) is now recorded as skipped instead of a web failure, so ordinary scans are no longer marked `partial` for ports where no web service listens. Version 3.1.0 added partial-scan tracking with a completeness line beside the risk gauge, structured credentialed collection, exposure-labelled findings, scope-enforced redirects and hostname pinning, detection-correctness fixes, signature validation, `--discovery-ports` with web-port union, overlapping-target deduplication, a workload preflight gate, and IPv6 display bracketing. Online CVE lookup remains opt-in (`--online`, since 3.0.0); a default scan makes zero external calls. See [docs/release-notes-v3.1.1.md](docs/release-notes-v3.1.1.md).
+Version 3.2.0 is the audit-2 security and reliability release (Phases E–H). Highlights: redirect and initial-target connections are pinned to scope-validated addresses with the URL hostname preserved for the Host header and TLS SNI; **credentialed collection is fail-closed for every host, single-host scans included** — credentials are sent only when the auth port was scanned and found open, otherwise collection records `no_service` (scanned, closed) or the new `not_scanned` (never scanned) and nothing is sent; the SSH key passphrase is separate from the login password, with no password-auth fallback; a failed or unverifiable pre-migration database backup aborts the migration; CVE/CPE matching handles pre-releases and proper CPE 2.3 parsing, CSP/HSTS/Referrer-Policy evaluation follows the effective policy, and self-signed is reported only when the signature verifies with the certificate's own key; cancelling a scan records status `cancelled` with the coverage gathered so far, generates no report, and exits **130**; forward DNS is bounded by `--dns-timeout`; reports and caches are written atomically with owner-only permissions on POSIX; the gauge is presented as the **Risk Index (heuristic)** (JSON keeps `risk_score` and adds the `risk_index` alias); the workload estimate includes TLS fan-out, redirect hops, credentialed collection and enrichment, so the `--force` gate trips earlier for web/TLS-heavy scans; and the Windows data directory is no longer doubled (`%LOCALAPPDATA%\SecAppliance`), with data in the legacy doubled directory copied over once on first run and never deleted. CI now covers Python 3.11–3.13 and builds/installs the wheel in a packaging job. Online CVE lookup remains opt-in (`--online`, since 3.0.0); a default scan makes zero external calls. See [docs/release-notes-v3.2.0.md](docs/release-notes-v3.2.0.md).
 
 ---
 
@@ -719,7 +721,10 @@ Treat online CVE matches as investigation leads, not definitive conclusions.
 - Credentials are opt-in for ranges.
 - Using `-u` with a CIDR requires `--creds-all-hosts`.
 - Credentials are sent only to hosts whose authentication port was scanned and found open.
-- Otherwise, the collection status is `no_service`.
+- Otherwise nothing is sent: a scanned-but-closed auth port records
+  `no_service`, and an auth port that was never scanned records
+  `not_scanned`. This fail-closed rule applies to every host,
+  single-host scans included.
 
 **Authorization behavior:**
 

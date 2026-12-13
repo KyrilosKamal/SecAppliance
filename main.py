@@ -40,7 +40,7 @@ from core.report_generator import HTMLReportGenerator, findings_at_or_above
 from utils.logger import attach_file_handler, logger
 
 #: Single source of truth for the release version (also printed by --version).
-__version__ = "3.1.1"
+__version__ = "3.2.0"
 
 
 class AuthType(str, Enum):

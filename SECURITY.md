@@ -12,8 +12,8 @@ tag before reporting.
 
 | Version | Supported |
 | :--- | :--- |
-| 3.1.x | Yes |
-| < 3.1 | No |
+| 3.2.x | Yes |
+| < 3.2 | No |
 
 ## Reporting a vulnerability
 
@@ -106,8 +106,10 @@ Everything stays on the operator's machine:
   are scrubbed of the password before logging.
 - Range scans require `--creds-all-hosts` before credentials are sent to more
   than one host, and credentials go only to hosts whose authentication port
-  was scanned and found open (otherwise collection is recorded `no_service`
-  and nothing is sent).
+  was scanned and found open — for every host, single-host scans
+  included. A scanned-but-closed auth port records `no_service`; an
+  auth port that was never scanned records `not_scanned`. In both
+  cases nothing is sent.
 - **SSH** host keys are verified against `known_hosts` by default.
   **WinRM** uses HTTPS on port **5986** with certificate validation by
   default, so NTLM credentials are not sent in the clear.
