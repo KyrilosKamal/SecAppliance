@@ -109,6 +109,21 @@ def _clean_notes(notes) -> list:
     return ordered
 
 
+#: Rows fetched per page by bulk getters (PERF-02): retrieval is
+#: paginated even where the public API still returns a list.
+_PAGE_SIZE = 500
+
+
+async def _fetch_pages(cursor) -> list:
+    """Collect a cursor's rows page by page instead of one fetchall."""
+    rows = []
+    while True:
+        page = await cursor.fetchmany(_PAGE_SIZE)
+        if not page:
+            return rows
+        rows.extend(page)
+
+
 async def _table_exists(connection, name: str) -> bool:
     """Return True when a table of that name exists."""
     cursor = await connection.execute(
@@ -1087,11 +1102,11 @@ class DatabaseManager:
                 SELECT ip_address, port, service_name, timestamp
                 FROM derived_ports
                 WHERE scan_id = ?
-                ORDER BY ip_address, port
+                ORDER BY ip_address, port, id
                 """,
                 (scan_id,)
             )
-            rows = await cursor.fetchall()
+            rows = await _fetch_pages(cursor)
             return [
                 {
                     "ip_address": row[0],
@@ -1246,11 +1261,12 @@ class DatabaseManager:
                          END,
                          h.ip_address,
                          o.epss_score DESC,
-                         o.cvss_score DESC
+                         o.cvss_score DESC,
+                         o.id
                 """,
                 (scan_id,)
             )
-            rows = await cursor.fetchall()
+            rows = await _fetch_pages(cursor)
             return [
                 {
                     "ip_address": row[0],
@@ -1296,7 +1312,7 @@ class DatabaseManager:
                 """,
                 (scan_id,)
             )
-            rows = await cursor.fetchall()
+            rows = await _fetch_pages(cursor)
         except Exception as e:
             logger.error(f"Failed to retrieve open port numbers for scan {scan_id}: {e}")
             raise
@@ -1329,10 +1345,11 @@ class DatabaseManager:
                 LEFT JOIN ports p ON h.id = p.host_id
                 WHERE h.scan_id = ?
                 GROUP BY h.id, h.ip_address, h.hostname, h.is_alive
+                ORDER BY h.id
                 """,
                 (scan_id,)
             )
-            rows = await cursor.fetchall()
+            rows = await _fetch_pages(cursor)
             return [
                 {
                     "id": row[0],
@@ -1369,11 +1386,11 @@ class DatabaseManager:
                 FROM ports p
                 JOIN hosts h ON p.host_id = h.id
                 WHERE h.scan_id = ?
-                ORDER BY p.port_number
+                ORDER BY p.port_number, p.id
                 """,
                 (scan_id,)
             )
-            rows = await cursor.fetchall()
+            rows = await _fetch_pages(cursor)
             return [
                 {
                     "id": row[0],
