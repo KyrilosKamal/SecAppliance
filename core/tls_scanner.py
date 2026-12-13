@@ -14,8 +14,11 @@ from datetime import datetime, timedelta, timezone
 from cryptography import x509
 
 from utils.net_utils import format_target
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, rsa
+from cryptography.hazmat.primitives.asymmetric import (
+    dsa, ec, ed448, ed25519, padding, rsa,
+)
 from cryptography.x509.oid import ExtensionOID, NameOID
 
 #: A certificate inside this window is reported as expiring soon.
@@ -83,6 +86,53 @@ def _key_facts(public_key):
     if isinstance(public_key, ed448.Ed448PublicKey):
         return "Ed448", None
     return "unknown", None
+
+
+def _verify_own_signature(cert):
+    """Verify the certificate signature with its own public key.
+
+    Returns True/False, or None when verification cannot be performed
+    (unknown key/signature type). ``cryptography`` is a declared
+    runtime dependency, so this needs no new dependency (TLS-02).
+    Issuer == subject alone is only self-*issued*: anyone can mint a
+    certificate naming themselves issuer while signing with a
+    different key, and that must not be reported as self-signed.
+    """
+    public_key = cert.public_key()
+    signature = cert.signature
+    tbs = cert.tbs_certificate_bytes
+    try:
+        if isinstance(public_key, (ed25519.Ed25519PublicKey,
+                                   ed448.Ed448PublicKey)):
+            public_key.verify(signature, tbs)
+        elif isinstance(public_key, rsa.RSAPublicKey):
+            algorithm = cert.signature_hash_algorithm
+            if algorithm is None:
+                return None
+            if cert.signature_algorithm_oid.dotted_string == \
+                    "1.2.840.113549.1.1.10":  # RSASSA-PSS
+                params = cert.signature_algorithm_parameters
+                public_key.verify(signature, tbs, params, algorithm)
+            else:
+                public_key.verify(
+                    signature, tbs, padding.PKCS1v15(), algorithm)
+        elif isinstance(public_key, ec.EllipticCurvePublicKey):
+            algorithm = cert.signature_hash_algorithm
+            if algorithm is None:
+                return None
+            public_key.verify(signature, tbs, ec.ECDSA(algorithm))
+        elif isinstance(public_key, dsa.DSAPublicKey):
+            algorithm = cert.signature_hash_algorithm
+            if algorithm is None:
+                return None
+            public_key.verify(signature, tbs, algorithm)
+        else:
+            return None
+    except InvalidSignature:
+        return False
+    except Exception:
+        return None
+    return True
 
 
 def analyze_certificate(der: bytes, target: str, now: datetime = None) -> dict:
@@ -154,6 +204,13 @@ def analyze_certificate(der: bytes, target: str, now: datetime = None) -> dict:
         candidates = san_dns if has_san else [value for value in [_subject_cn(cert)] if value]
         hostname_match = any(hostname_matches(pattern, target) for pattern in candidates)
 
+    # TLS-02: self-signed requires issuer == subject AND a signature
+    # that verifies with the certificate's own key. Self-issued with
+    # an unverifiable/foreign signature is reported as facts only.
+    self_issued = cert.issuer == cert.subject
+    signature_verified = (
+        _verify_own_signature(cert) if self_issued else None)
+
     return {
         "subject": cert.subject.rfc4514_string(),
         "issuer": cert.issuer.rfc4514_string(),
@@ -168,7 +225,9 @@ def analyze_certificate(der: bytes, target: str, now: datetime = None) -> dict:
         "starts_in_days": (
             max(0, (starts_at - now).days) if not_yet_valid else None
         ),
-        "self_signed": cert.issuer == cert.subject,
+        "self_issued": self_issued,
+        "signature_verified": signature_verified,
+        "self_signed": bool(self_issued and signature_verified),
         "key_type": key_type,
         "key_size": key_size,
         "signature_algorithm": _signature_algorithm(cert),
@@ -222,12 +281,15 @@ def certificate_findings(facts: dict) -> list:
             "extra": {"not_after": not_after, "days_left": days_left},
         })
 
+    # Only a verified self-signed certificate (TLS-02); a merely
+    # self-issued one (signature_verified False/None) gets no finding.
     if facts.get("self_signed"):
         findings.append({
             "type": "self_signed_certificate",
             "extra": {
                 "not_after": not_after,
                 "days_left": days_left,
+                "signature_verified": facts.get("signature_verified"),
                 # An expired certificate says "N days ago" for every finding, so
                 # the expired and self-signed wording always agree (fix 1).
                 "days_ago": days_ago if expired else None,

@@ -65,6 +65,9 @@ def build_findings(vulnerabilities, cve_findings, port_data, signatures) -> list
             "source": "web",
             "ip": row.get("ip_address"),
             "port": row.get("port"),
+            # Final-endpoint protocol attribution (WEB-01) travels
+            # into JSON/SARIF instead of being dropped here.
+            "protocol": row.get("protocol"),
             "title": row.get("title"),
             "severity": normalize_severity(row.get("severity")),
             "description": row.get("description", ""),
@@ -451,6 +454,7 @@ def build_sarif_report(template_data: dict, tool_version: str) -> dict:
                 "source": finding.get("source"),
                 "ip": finding.get("ip"),
                 "port": finding.get("port"),
+                "protocol": finding.get("protocol"),
                 "matchType": finding.get("match_type"),
                 "confidence": finding.get("confidence"),
                 "matchedVersion": finding.get("matched_version"),
@@ -883,15 +887,21 @@ class HTMLReportGenerator:
         # CVE-04: product-only online matches are informational. The
         # KPI counts confirmed (version-matched) findings only; the
         # product-only subtotal is reported separately and its severity
-        # tag says the version was not confirmed.
+        # tag says the version was not confirmed. Phase F: wildcard-CPE
+        # and other low-confidence matches are informational the same
+        # way — only high-confidence version evidence is confirmed.
         annotated_online = []
         for row in online_cves:
             item = dict(row)
+            match_type = str(item.get("match_type") or "").lower()
             informational = (
-                str(item.get("match_type") or "").lower() == "product")
+                match_type in ("product", "cpe_wildcard")
+                or str(item.get("confidence") or "").lower() == "low")
             item["informational"] = informational
+            label = ("product-only" if match_type == "product"
+                     else "low-confidence")
             item["severity_label"] = (
-                f"{item.get('severity')} (product-only, informational — "
+                f"{item.get('severity')} ({label}, informational — "
                 "version not confirmed)"
                 if informational else str(item.get("severity")))
             annotated_online.append(item)

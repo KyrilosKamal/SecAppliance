@@ -14,7 +14,7 @@ from utils.scope import is_excluded
 from core.coverage import new_coverage, record_failure
 from core.database import DatabaseManager
 from core.signatures import load_signatures_file
-from core.online_cve import lookup_with_cache
+from core.online_cve import lookup_with_cache, truncation_limitation
 from core.tls_scanner import (
     analyze_certificate,
     certificate_findings,
@@ -68,35 +68,153 @@ _REFERRER_POLICIES = frozenset({
 
 
 def _csp_directives(value: str) -> dict:
-    """Parse a CSP header into {directive: [sources]} (lowercased)."""
+    """Parse one CSP policy into {directive: [sources]} (lowercased).
+
+    Duplicate directives: the first occurrence wins and later ones are
+    ignored, per the CSP spec (WEB-02).
+    """
     directives = {}
     for part in str(value).split(";"):
         tokens = part.strip().split()
-        if tokens:
+        if tokens and tokens[0].lower() not in directives:
             directives[tokens[0].lower()] = [t.lower() for t in tokens[1:]]
     return directives
 
 
+def _csp_policies(value) -> List[dict]:
+    """Parse a CSP header value (or list of header values) into policies.
+
+    Multiple ``Content-Security-Policy`` headers are separate policies
+    that browsers enforce together (intersection).
+    """
+    if value is None:
+        return []
+    values = list(value) if isinstance(value, (list, tuple)) else [value]
+    return [_csp_directives(item) for item in values if str(item).strip()]
+
+
 def csp_frame_ancestors_restricts(value) -> bool:
-    """True when CSP frame-ancestors actually restricts framing (WEB-03).
+    """True when CSP frame-ancestors actually restricts framing.
 
     ``frame-ancestors *`` restricts nothing and must not suppress the
-    missing-X-Frame-Options finding.
+    missing-X-Frame-Options finding. With multiple policies, framing
+    must be allowed by every policy, so one restrictive
+    frame-ancestors is enough to restrict.
     """
-    if not value:
-        return False
-    sources = _csp_directives(value).get("frame-ancestors")
-    return bool(sources) and "*" not in sources
+    for directives in _csp_policies(value):
+        sources = directives.get("frame-ancestors")
+        if sources and "*" not in sources:
+            return True
+    return False
 
 
-def validate_header_value(name: str, value: str):
+#: Weak CSP sources checked in each effective directive.
+_CSP_WEAK = ("*", "'unsafe-inline'", "'unsafe-eval'")
+
+#: Effective-directive fallback chains (WEB-02): the first directive
+#: present in a policy governs that category. ``script-src`` overrides
+#: ``default-src`` for scripts; the ``-elem``/``-attr`` directives
+#: override ``script-src``/``style-src`` for elements/attributes.
+_CSP_CHAINS = (
+    # (label, chain, weak sources that matter, nonce/hash rescues inline)
+    ("script-src-elem",
+     ("script-src-elem", "script-src", "default-src"),
+     ("*", "'unsafe-inline'"), True),
+    ("script-src-attr",
+     ("script-src-attr", "script-src", "default-src"),
+     ("'unsafe-inline'",), True),
+    ("script-src",
+     ("script-src", "default-src"),
+     ("'unsafe-eval'",), False),
+    ("style-src-elem",
+     ("style-src-elem", "style-src", "default-src"),
+     ("*", "'unsafe-inline'"), True),
+    ("style-src-attr",
+     ("style-src-attr", "style-src", "default-src"),
+     ("'unsafe-inline'",), True),
+)
+
+
+def _csp_weak_sources(directives: dict, chain, weak, nonce_rescue):
+    """(Weak sources allowed, category governed?) for one policy/category.
+
+    No directive in the chain means the category is unrestricted, so
+    every weak source is allowed by this policy — but the policy does
+    not govern the category, so a lone unrestricted category is not
+    itself a finding (it only fails to rescue another policy). A
+    nonce/hash source (or ``'strict-dynamic'``) makes browsers ignore
+    ``'unsafe-inline'`` for script/style elements, so it is not
+    effective there.
+    """
+    sources = None
+    governing = None
+    for directive in chain:
+        if directive in directives:
+            sources = directives[directive]
+            governing = directive
+            break
+    if sources is None:
+        return set(weak), False
+    allowed = {src for src in sources if src in weak}
+    # A nonce/hash rescues 'unsafe-inline' in script-src/style-src
+    # (and their -elem forms); an explicit -attr directive stating
+    # 'unsafe-inline' is a deliberate handler/style-attribute opening
+    # that a nonce does not close.
+    if nonce_rescue and governing and not governing.endswith("-attr") \
+            and "'unsafe-inline'" in allowed:
+        if any(src.startswith(("'nonce-", "'sha256-", "'sha384-",
+                                "'sha512-"))
+               or src == "'strict-dynamic'" for src in sources):
+            allowed.discard("'unsafe-inline'")
+            if "'strict-dynamic'" in sources:
+                # Host allowlists (including *) are ignored too.
+                allowed.discard("*")
+    return allowed, True
+
+
+def _validate_csp(value):
+    """Effective-CSP weakness reason, or None (WEB-02).
+
+    Multiple policies intersect: a weak source is only a finding when
+    it is effectively allowed by *every* policy, because any one
+    policy that blocks it blocks it in the browser. A policy with no
+    directive for a category restricts nothing there and therefore
+    does not rescue another policy's weakness.
+    """
+    policies = _csp_policies(value)
+    if not policies:
+        return "policy is empty"
+    for label, chain, weak, nonce_rescue in _CSP_CHAINS:
+        effective = None
+        governed = False
+        for directives in policies:
+            allowed, category_governed = _csp_weak_sources(
+                directives, chain, weak, nonce_rescue)
+            governed = governed or category_governed
+            effective = allowed if effective is None else effective & allowed
+            if not effective:
+                break
+        if effective and governed:
+            ordered = [src for src in _CSP_WEAK if src in effective]
+            return f"effective {label} allows {', '.join(ordered)}"
+    return None
+
+
+def validate_header_value(name: str, value):
     """Check a security header's VALUE, not just its presence (WEB-02).
 
-    Returns None when the value is effective, else a short reason the
-    policy is invalid/ineffective. Conservative by design: only clear
-    failures are flagged, never inferred application security.
+    ``value`` is the header value, or a list of values when the header
+    was sent more than once (CSP policies intersect; Referrer-Policy
+    tokens concatenate in order). Returns None when the value is
+    effective, else a short reason the policy is invalid/ineffective
+    (or, for Referrer-Policy ``unsafe-url``, valid but weak).
+    Conservative by design: only clear failures are flagged, never
+    inferred application security.
     """
-    text = str(value).strip()
+    if name == "Content-Security-Policy":
+        return _validate_csp(value)
+    values = list(value) if isinstance(value, (list, tuple)) else [value]
+    text = ", ".join(str(item).strip() for item in values)
     lowered = text.lower()
     if name == "Strict-Transport-Security":
         for directive in lowered.split(";"):
@@ -119,23 +237,18 @@ def validate_header_value(name: str, value: str):
         return "value is not DENY or SAMEORIGIN"
     if name == "X-Content-Type-Options":
         return None if lowered == "nosniff" else "value is not nosniff"
-    if name == "Content-Security-Policy":
-        directives = _csp_directives(text)
-        for directive in ("script-src", "default-src"):
-            sources = directives.get(directive) or []
-            weak = [src for src in sources
-                    if src in ("*", "'unsafe-inline'", "'unsafe-eval'")]
-            if weak:
-                return f"{directive} allows {', '.join(weak)}"
-        return None
     if name == "Referrer-Policy":
-        # The header may carry a fallback list; the last recognized
-        # token wins in browsers, so accept if any token is valid and
-        # flag only when none is.
+        # The header may carry a fallback list; browsers apply the
+        # LAST recognized token (WEB-03). ``unsafe-url`` is a valid
+        # policy but a weak one: it sends the full URL cross-origin.
         tokens = [t.strip() for t in lowered.split(",") if t.strip()]
-        if any(t in _REFERRER_POLICIES for t in tokens):
-            return None
-        return "value is not a recognized Referrer-Policy"
+        recognized = [t for t in tokens if t in _REFERRER_POLICIES]
+        if not recognized:
+            return "value is not a recognized Referrer-Policy"
+        if recognized[-1] == "unsafe-url":
+            return ("unsafe-url is valid but weak: it leaks the full "
+                    "URL to other origins in the Referer header")
+        return None
     return None
 
 
@@ -253,7 +366,12 @@ class WebScanner:
         # Ports the operator asked to web-scan; set by scan_targets.
         self._authorized_ports: Set[int] = set()
         # Outbound CIRCL request counters shared with the report's provenance note.
-        self.lookup_stats: Dict[str, int] = {"calls": 0, "errors": 0}
+        self.lookup_stats: Dict[str, int] = {
+            "calls": 0, "errors": 0, "records_returned": 0, "cap_hit": 0}
+        # (host, port) -> final URL after approved redirects (WEB-01),
+        # so scan_host can assess/limit the final TLS endpoint even
+        # when the header check produced no findings.
+        self._final_urls: Dict[Tuple[str, int], str] = {}
         self.session: Optional[aiohttp.ClientSession] = None
         # (host, port) -> whether that service speaks TLS, so each port is probed once
         self._tls_cache: Dict[Tuple[str, int], bool] = {}
@@ -603,12 +721,32 @@ class WebScanner:
             # when the Server header itself is not a finding.
             server_header = headers.get("Server")
 
+            # WEB-01: findings are attributed to the FINAL response
+            # after approved redirects. An http -> https redirect means
+            # HSTS is evaluated on that final HTTPS response (and an
+            # https -> http downgrade means it is not), whatever scheme
+            # the original URL used.
+            final_parts = urlsplit(final_url)
+            final_scheme = (final_parts.scheme or scheme).lower()
+            final_host = (final_parts.hostname or host).lower().rstrip(".")
+            final_port = final_parts.port or (
+                443 if final_scheme == "https" else 80)
+            self._final_urls[(host, port)] = final_url
+
+            def header_values(name):
+                getall = getattr(headers, "getall", None)
+                if callable(getall):
+                    return list(getall(name, []))
+                return [headers[name]] if name in headers else []
+
             # Check each security header from signatures
             for header_info in self.signatures.get("headers", []):
                 header_name = header_info["name"]
 
-                # HSTS is only meaningful on HTTPS responses
-                if header_info.get("https_only", False) and not is_https:
+                # HSTS is only meaningful on HTTPS responses — the
+                # final response's scheme decides (WEB-01).
+                if header_info.get("https_only", False) \
+                        and final_scheme != "https":
                     continue
 
                 # "absent" headers are findings when missing; "present" headers
@@ -625,44 +763,68 @@ class WebScanner:
                     # control; do not also flag missing X-Frame-Options.
                     if header_name == "X-Frame-Options" and \
                             csp_frame_ancestors_restricts(
-                                headers.get("Content-Security-Policy")):
+                                header_values("Content-Security-Policy")):
                         continue
                     is_finding = True
                 else:
                     invalid_reason = validate_header_value(
-                        header_name, headers.get(header_name, ""))
+                        header_name, header_values(header_name))
                     is_finding = invalid_reason is not None
                 if not is_finding:
                     continue
 
-                if invalid_reason is not None:
+                if invalid_reason is not None and \
+                        "valid but weak" in invalid_reason:
+                    # WEB-03: a recognized but weak policy value
+                    # (Referrer-Policy: unsafe-url), not an invalid one.
+                    finding_type = "weak_header"
+                elif invalid_reason is not None:
                     finding_type = "invalid_header"
                 elif expectation == "present":
                     finding_type = "present_header"
                 else:
                     finding_type = "missing_header"
-                # Create a unique key for deduplication
-                dedup_key = (host, port, f"{finding_type}_{header_name}")
+                # Deduplicate per final endpoint: the same final page
+                # reached directly and via redirect is one finding.
+                dedup_key = (final_host, final_port,
+                             f"{finding_type}_{header_name}")
                 if dedup_key not in self.processed_vulns:
                     self.processed_vulns.add(dedup_key)
+                    observed = header_values(header_name)
+                    if invalid_reason is not None:
+                        wording = ("present but weak"
+                                   if finding_type == "weak_header"
+                                   else "present but ineffective")
+                        description = (
+                            f"{header_name} header is {wording}: "
+                            f"{invalid_reason} (observed value: "
+                            f"{observed[0] if len(observed) == 1 else observed!r}). "
+                            f"{header_info['description']}"
+                        )
+                    else:
+                        description = header_info["description"]
+                    if final_url != url:
+                        # Original + final URL preserved in the finding
+                        # itself, so every report format carries both.
+                        description = (
+                            f"{description} (original URL: {url}; "
+                            f"final URL: {final_url})"
+                        )
                     findings.append({
                         "type": finding_type,
                         "header": header_name,
-                        "port": port,
-                        "protocol": "https" if is_https else "http",
+                        "host": final_host,
+                        "port": final_port,
+                        "original_port": port,
+                        "protocol": final_scheme,
                         "severity": header_info["severity"],
-                        "description": (
-                            f"{header_name} header is present but ineffective: "
-                            f"{invalid_reason} (observed value: "
-                            f"{headers.get(header_name)!r}). "
-                            f"{header_info['description']}"
-                            if invalid_reason is not None
-                            else header_info["description"]
-                        ),
+                        "description": description,
                         "remediation": header_info["remediation"],
                         # Attributed to the URL that actually served the
                         # headers, after any approved redirect (SEC-01).
-                        "url": final_url
+                        "url": final_url,
+                        "final_url": final_url,
+                        "original_url": url,
                     })
         except asyncio.TimeoutError:
             logger.warning(f"Timeout while checking headers for {url}")
@@ -1010,6 +1172,46 @@ class WebScanner:
                 ssl_findings = []
                 if is_https:
                     ssl_findings = await self.check_ssl(host, port)
+                else:
+                    # WEB-01: an http -> https redirect lands on a TLS
+                    # endpoint the original port's checks never assessed.
+                    # Assess it when it is inside the authorized scope
+                    # and web ports; otherwise state plainly that its
+                    # TLS was not tested instead of implying coverage.
+                    final_url = self._final_urls.get((host, port), url)
+                    final_parts = urlsplit(final_url)
+                    if (final_parts.scheme or "").lower() == "https":
+                        final_host = (final_parts.hostname or host)
+                        final_host = final_host.lower().rstrip(".")
+                        final_port = final_parts.port or 443
+                        authorized_ports = (
+                            set(ports) | self._authorized_ports)
+                        in_scope = (
+                            final_host == host.lower().rstrip(".")
+                            or final_host in self._authorized_hostnames
+                            or self._in_authorized_scope(final_host))
+                        # The final endpoint gets its own iteration
+                        # when it is this host on another candidate
+                        # port; assessing it here too would duplicate
+                        # the probes (findings dedupe, probes do not).
+                        own_iteration = (
+                            final_host == host.lower().rstrip(".")
+                            and final_port in ports
+                            and final_port != port)
+                        if in_scope and final_port in authorized_ports:
+                            if not own_iteration:
+                                ssl_findings = await self.check_ssl(
+                                    final_host, final_port)
+                        else:
+                            self._record_limitations([
+                                f"TLS on the final redirect endpoint "
+                                f"{final_url} was not tested: it is "
+                                f"outside the authorized scope/web ports "
+                                f"(port {final_port}). Headers (including "
+                                "HSTS) were evaluated on the final "
+                                "response, but its certificate/protocol/"
+                                "cipher configuration was not assessed."
+                            ])
 
                 all_findings = header_findings + ssl_findings
 
@@ -1027,12 +1229,19 @@ class WebScanner:
                         or finding.get("type", "Web Vulnerability")
                     )
 
-                    # Add port/protocol info to the title for better context
-                    protocol = "https" if is_https else "http"
-                    port_info = f" on Port {port}/{protocol.upper()}"
+                    # Add port/protocol info to the title for better
+                    # context. Attribution follows the finding itself
+                    # (final endpoint after redirects, WEB-01), not the
+                    # original port that was probed.
+                    finding_port = finding.get("port") or port
+                    protocol = finding.get("protocol") or (
+                        "https" if is_https else "http")
+                    port_info = (
+                        f" on Port {finding_port}/{protocol.upper()}")
 
                     # Only add port info if not already in the title
-                    if f"Port {port}" not in title and f"port {port}" not in title.lower():
+                    if f"Port {finding_port}" not in title and \
+                            f"port {finding_port}" not in title.lower():
                         title = f"{title}{port_info}"
 
                     vuln_rows.append({
@@ -1062,6 +1271,11 @@ class WebScanner:
                     except Exception as lookup_err:
                         logger.warning(f"Online CVE lookup skipped for {url}: {lookup_err}")
                         online = []
+                    # CVE-03: a capped lookup is a stated limitation in
+                    # every report format, never implied complete.
+                    note = truncation_limitation(self.lookup_stats)
+                    if note:
+                        self._record_limitations([note], log=False)
                     new_findings = [c for c in online if c["cve_id"] not in seen_cves]
                     if new_findings:
                         try:

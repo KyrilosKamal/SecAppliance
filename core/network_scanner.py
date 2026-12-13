@@ -22,6 +22,7 @@ from core.online_cve import (
     banner_key,
     lookup_with_cache,
     parse_banner,
+    truncation_limitation,
 )
 
 
@@ -339,7 +340,8 @@ class NetworkScanner:
         self.offline = offline
         # Outbound CIRCL request counters; the report uses them to say whether
         # the online layer produced the data or the offline fallback did.
-        self.lookup_stats: Dict[str, int] = {"calls": 0, "errors": 0}
+        self.lookup_stats: Dict[str, int] = {
+            "calls": 0, "errors": 0, "records_returned": 0, "cap_hit": 0}
         # Created lazily on the first banner with an online CVE lookup and closed
         # by scan_targets; None means no request has been made yet.
         self.session: Optional[aiohttp.ClientSession] = None
@@ -487,11 +489,22 @@ class NetworkScanner:
                 findings.extend(
                     await lookup_with_cache(session, self.db, banner, stats=self.lookup_stats)
                 )
+                # CVE-03: a capped lookup is a stated limitation in
+                # every report format, never implied complete.
+                note = truncation_limitation(self.lookup_stats)
+                if note:
+                    self.limitations.add(note)
 
             # One row per CVE per host, even when several ports share a banner.
             unique: Dict[str, Dict[str, Any]] = {}
             for finding in findings:
                 unique.setdefault(finding["cve_id"], finding)
+            if len(unique) > MAX_RESULTS:
+                self.lookup_stats["cap_hit"] = 1
+                self.lookup_stats["cap_limit"] = MAX_RESULTS
+                note = truncation_limitation(self.lookup_stats)
+                if note:
+                    self.limitations.add(note)
             if unique:
                 await self.db.add_online_cves(host_id, list(unique.values())[:MAX_RESULTS])
                 logger.info(f"Stored {len(unique)} online CVE finding(s) for host {host_id}")

@@ -8,6 +8,41 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
 ## [Unreleased]
 
 ### Fixed
+- **Audit-2 Phase F — detection correctness** (external audit, verified
+  in code):
+  - CVE-01: hyphen/tilde pre-releases are preserved
+    (`1.0.0-rc1` < `1.0.0`, `1.0.0-alpha.2`, beta/dev/snapshot/pre),
+    attached forms still work, distro suffixes (`2.4.57-1ubuntu` ==
+    `2.4.57`) and `+build` metadata are still discarded, and an
+    unrecognized suffix is ambiguous — never final-release equality,
+    with confidence downgraded in offline/online matching. Banner
+    parsing keeps pre-releases so they cannot match final-release CVEs.
+  - CVE-02: proper CPE 2.3 parsing — backslash-escaped colons and
+    backslashes in components, wildcard `*` is at most a
+    low-confidence informational match (never high), NA `-` never
+    matches, and part/vendor/product are validated against the
+    queried product (a record for a different product does not match
+    or fall back to a product-only guess).
+  - CVE-03: online lookup truncation is reported — stats record
+    records returned and a cap-hit flag, and a capped lookup adds a
+    "results are not complete" limitation to HTML/JSON/SARIF.
+  - WEB-01: HSTS is evaluated on the final HTTPS response after an
+    http→https redirect; the final endpoint's TLS is assessed when it
+    is inside the authorized scope/web ports and otherwise stated as
+    not tested in the limitations. Findings preserve original + final
+    URL and are attributed to the final protocol/port.
+  - WEB-02: effective CSP — `script-src` overrides `default-src` for
+    scripts, `script-src-elem`/`-attr` and `style-src` chains are
+    considered, duplicate directives are first-wins, multiple CSP
+    headers intersect (a weak source is a finding only when every
+    policy effectively allows it), and a nonce/hash makes
+    `'unsafe-inline'` ineffective for scripts per spec.
+  - WEB-03: Referrer-Policy `unsafe-url` is a valid-but-weak Low
+    finding (`weak_header`); the last recognized token wins.
+  - TLS-02: self-signed is reported only when the signature verifies
+    with the certificate's own key (`cryptography` is already a
+    declared dependency); issuer == subject alone is self-issued,
+    recorded in facts but not a self-signed finding.
 - **Audit-2 Phase E — security hardening** (external audit, verified in code):
   - SEC-01: redirect destinations are always resolved and
     exclusion-checked — same-host and authorized-hostname hops no longer
