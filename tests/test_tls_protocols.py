@@ -342,4 +342,4 @@ def test_protocol_findings_are_deduplicated_by_host_port(monkeypatch):
 
     run(scenario())
 
-    assert sum(1 for f in scanner.processed_vulns if f[2] == "tls_1_0_enabled") == 1
+    assert sum(1 for f in scanner.processed_vulns if f[-1] == "tls_1_0_enabled") == 1
