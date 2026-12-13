@@ -1,8 +1,13 @@
+<div align="center">
+
 # SecAppliance
 
 **Asynchronous Network Security Scanner for Authorized Vulnerability Assessment**
 
-🌐 **Website:** https://kyriloskamal.github.io/SecAppliance/
+🌐 **[Website](https://kyriloskamal.github.io/SecAppliance/)** ·
+📦 **[Latest Release](https://github.com/KyrilosKamal/SecAppliance/releases/latest)** ·
+📝 **[Changelog](CHANGELOG.md)** ·
+🔒 **[Security Policy](SECURITY.md)**
 
 [![Python Version](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -18,32 +23,36 @@ It discovers live hosts, scans ports, grabs service banners, checks web services
 
 *Sample executive report from a loopback fixture scan (expired self-signed TLS service, plain HTTP service and SSH banner on 127.0.0.1, offline mode, operator `sample`). Full sample: [docs/sample-report.html](docs/sample-report.html).*
 
+</div>
+
 ---
 
 ## Table of Contents
 
-- [Key Features](#key-features)
-- [Requirements](#requirements)
-- [Installation](#installation)
-- [CLI Usage](#cli-usage)
-- [Usage Examples](#usage-examples)
-- [Environment Variables](#environment-variables)
-- [Data Storage](#data-storage)
-- [CVE Data Sources](#cve-data-sources)
-- [Executive Reports](#executive-reports)
-- [Output Formats](#output-formats)
-- [Exit Codes](#exit-codes)
-- [Project Architecture](#project-architecture)
-- [Development and Testing](#development-and-testing)
-- [Releases](#releases)
-- [Known Limitations](#known-limitations)
-- [Security Considerations](#security-considerations)
-- [Legal Disclaimer](#legal-disclaimer)
-- [License](#license)
+| | |
+|---|---|
+| [Key Features](#key-features) | [Requirements](#requirements) |
+| [Installation](#installation) | [CLI Usage](#cli-usage) |
+| [Usage Examples](#usage-examples) | [Environment Variables](#environment-variables) |
+| [Data Storage](#data-storage) | [CVE Data Sources](#cve-data-sources) |
+| [Executive Reports](#executive-reports) | [Output Formats](#output-formats) |
+| [Exit Codes](#exit-codes) | [Project Architecture](#project-architecture) |
+| [Development and Testing](#development-and-testing) | [Releases](#releases) |
+| [Known Limitations](#known-limitations) | [Security Considerations](#security-considerations) |
+| [Legal Disclaimer](#legal-disclaimer) | [License](#license) |
 
 ---
 
 ## Key Features
+
+| Area | What it does |
+|---|---|
+| 🔍 **Scanning** | Async host discovery, port scanning, banner grabbing, rate limiting |
+| 🌐 **Web & TLS** | Security-header value validation, scope-checked redirects, certificate/protocol/cipher checks |
+| 🛡️ **Vulnerabilities** | Offline signatures always; opt-in online CIRCL CVE + KEV/EPSS with `--online` |
+| 🔑 **Credentialed audit** | SSH/WinRM collection, fail-closed, credentials never on the command line |
+| 📊 **Reporting** | Executive HTML + JSON + SARIF, Risk Index (heuristic), honest scan limitations |
+| 🔒 **Safe by default** | Zero external calls by default, pinned/scope-validated connections, owner-only data |
 
 ### Scanning Engine
 - **Asynchronous scanning:** Host discovery followed by a bounded worker pool for scanning ports and hosts.
@@ -787,6 +796,10 @@ Before running SecAppliance, understand the following behaviors:
 
 ## License
 
+<div align="center">
+
 SecAppliance is released under the **MIT License**.
 
 See [LICENSE](LICENSE) for the full license text.
+
+</div>
