@@ -23,6 +23,37 @@ INTERNAL_NETWORKS = tuple(
 )
 
 
+def normalize_address(address):
+    """Unwrap IPv4 embedded in IPv6 transition forms (FIND-05).
+
+    ``::ffff:10.20.30.40`` (IPv4-mapped) and ``2002:0a14:1e28::``
+    (6to4 embedding 10.20.30.40) reach the same IPv4 host, so scope
+    checks must compare the embedded IPv4 address — comparing the
+    IPv6 form directly let both bypass an IPv4 exclusion. Teredo is
+    deliberately not unwrapped: its embedded IPv4 fields name the
+    Teredo server/client mapping, not plainly the destination host.
+    """
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is not None:
+            return address.ipv4_mapped
+        if address.sixtofour is not None:
+            return address.sixtofour
+    return address
+
+
+def normalize_network(network):
+    """IPv4 form of a mapped-IPv6 network (``::ffff:10.0.0.0/104``
+    is ``10.0.0.0/8``); other networks pass through unchanged."""
+    if isinstance(network, ipaddress.IPv6Network) \
+            and network.prefixlen >= 96 \
+            and network.network_address.ipv4_mapped is not None \
+            and network.broadcast_address.ipv4_mapped is not None:
+        return ipaddress.IPv4Network(
+            (int(network.network_address.ipv4_mapped),
+             network.prefixlen - 96))
+    return network
+
+
 def parse_excludes(values: Iterable[str]) -> List[ipaddress._BaseNetwork]:
     """Parse ``--exclude`` values (an IP or a CIDR) into networks.
 
@@ -38,7 +69,8 @@ def parse_excludes(values: Iterable[str]) -> List[ipaddress._BaseNetwork]:
     networks: List[ipaddress._BaseNetwork] = []
     for value in values or []:
         try:
-            networks.append(ipaddress.ip_network(value, strict=False))
+            networks.append(normalize_network(
+                ipaddress.ip_network(value, strict=False)))
         except ValueError as exc:
             raise ValueError(f"invalid --exclude value {value!r}: {exc}") from exc
     return networks
@@ -50,7 +82,17 @@ def is_excluded(ip_str: str, networks: Iterable[ipaddress._BaseNetwork]) -> bool
         address = ipaddress.ip_address(ip_str)
     except ValueError:
         return False
-    return any(address in network for network in networks)
+    # FIND-05: compare both the address as given and its unwrapped
+    # IPv4 form, against each network and its unwrapped form, so a
+    # mapped/6to4 address cannot slip past an IPv4 exclusion (and an
+    # IPv4 address cannot slip past a mapped-form exclusion).
+    candidates = {address, normalize_address(address)}
+    for network in networks:
+        for form in {network, normalize_network(network)}:
+            if any(candidate.version == form.version
+                   and candidate in form for candidate in candidates):
+                return True
+    return False
 
 
 def filter_excluded_addresses(
@@ -104,9 +146,10 @@ def count_hosts(target: str, excludes: Iterable[ipaddress._BaseNetwork] = (),
     Returns:
         The number of hosts that would be scanned (capped at ``limit + 1``).
     """
-    excludes = list(excludes or [])
+    excludes = [normalize_network(net) for net in (excludes or [])]
     try:
-        network = ipaddress.ip_network(target, strict=False)
+        network = normalize_network(
+            ipaddress.ip_network(target, strict=False))
     except ValueError:
         # A hostname: resolution happens in the scanner (SEC-02); as a pure
         # helper this can only report the single named target.
@@ -157,7 +200,8 @@ def is_internal_target(target: str) -> bool:
     if target.strip().lower() == "localhost":
         return True
     try:
-        network = ipaddress.ip_network(target, strict=False)
+        network = normalize_network(
+            ipaddress.ip_network(target, strict=False))
     except ValueError:
         return False  # any other hostname
 

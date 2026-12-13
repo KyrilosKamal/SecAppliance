@@ -1,5 +1,37 @@
 # Code Review Fix Log
 
+### Audit-7 FIND-06/FIND-07 — all TLS backends + writer cleanup
+- Files: core/web_scanner.py, core/network_scanner.py,
+  tests/test_audit7_find06_07.py
+- Status: fixed
+- Change: check_ssl assesses each validated address independently
+  (cert, verified handshake, protocol, cipher; per-peer attribution;
+  unassessed backend = not-tested limitation); scan_port closes its
+  writer in finally.
+- Verification: two-backend (good + expired) test, unassessed-backend
+  limitation test, cancellation-close test, CLI integration test.
+
+### Audit-7 FIND-04 — hostname identity preserved
+- Files: core/web_scanner.py, tests/test_audit7_find04.py
+- Status: fixed
+- Change: scan_targets derives web identity from the approved
+  hostname->addresses mapping; scan_host pins to the row IP while
+  Host/SNI/cert verification use the hostname; initial fetch uses the
+  preserved validated endpoint instead of re-resolving.
+- Verification: HTTP vhost + TLS SNI/cert + reverse-DNS-not-substituted
+  + CLI localhost integration tests.
+
+### Audit-7 FIND-03/FIND-05 — redirect rebinding + mapped exclusions
+- Files: core/web_scanner.py, utils/scope.py, main.py,
+  tests/test_audit7_find03_05.py
+- Status: fixed
+- Change: approved address set per hostname preserved and enforced on
+  initial fetch, redirect hops and final-endpoint TLS scope; scope
+  helpers unwrap IPv4-mapped/6to4 addresses and mapped networks before
+  exclusion/internal/count comparisons.
+- Verification: tests/test_audit7_find03_05.py (unit + loopback
+  redirect + CLI integration, all formats, --fail-on).
+
 ### scan_id may be unbound in the except block
 - File: main.py:156-192
 - Status: fixed

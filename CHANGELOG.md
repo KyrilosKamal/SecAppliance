@@ -7,6 +7,36 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
 
 ## [Unreleased]
 
+### Fixed
+- **Audit-7 FIND-06 — every validated TLS backend assessed.** TLS
+  assessment connected to the first answering validated address only,
+  so a misconfigured second backend behind one name (e.g. a redirect
+  destination) went unreported. Each validated address now gets its
+  own pinned assessment with per-peer-IP attribution; a backend that
+  cannot be assessed is a stated not-tested limitation.
+- **Audit-7 FIND-07 — banner-read cancellation leaked the writer.**
+  `scan_port` now closes the connection in a `finally`, including on
+  cancellation.
+- **Audit-7 FIND-04 — operator hostname identity in web scans.** A
+  hostname target was web-scanned by IP, so Host/SNI/certificate
+  verification named the IP and virtual-hosted services were missed.
+  The operator-supplied hostname is now the web identity, pinned to
+  each host row's validated IP; reverse DNS is never substituted.
+  Findings keep correct target_host/target_ip attribution.
+- **Audit-7 FIND-03 — redirect DNS-rebinding scope escape.** A redirect
+  to an authorized hostname was accepted on hostname equality even when
+  DNS then resolved outside the originally approved address set. The
+  approved set per hostname is now preserved (supplied from
+  target-resolution, or pinned at first validated resolution) and every
+  redirect/initial answer must stay inside it or an authorized network;
+  otherwise the hop is not followed and is recorded as a limitation.
+- **Audit-7 FIND-05 — IPv4-mapped/6to4 exclusion bypass.**
+  `::ffff:10.20.30.40` and 6to4 forms embedding an excluded IPv4
+  address bypassed IPv4 exclusions. Scope checks now compare the
+  unwrapped IPv4 form (and mapped-form exclusions match plain IPv4).
+  Teredo is not unwrapped (its embedded fields do not plainly name the
+  destination).
+
 ## [3.3.1] - 2026-12-13
 
 Patch release (audits 4 and 5): correct endpoint attribution for

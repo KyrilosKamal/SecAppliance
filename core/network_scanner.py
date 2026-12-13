@@ -519,6 +519,7 @@ class NetworkScanner:
             await self.rate_limiter.acquire()
 
         async with self.semaphore:
+            writer = None
             try:
                 # Attempt to open a TCP connection
                 reader, writer = await asyncio.wait_for(
@@ -547,12 +548,7 @@ class NetworkScanner:
                 except Exception as e:
                     logger.debug(f"Banner grab error on {format_target(ip, port)} - {e}")
 
-                # Close the connection
-                writer.close()
-                try:
-                    await writer.wait_closed()
-                except Exception:
-                    pass
+                # Connection closed in the finally below (FIND-07).
 
                 # Service name priority: banner detection > port map > unknown.
                 service_name = PORT_SERVICES.get(port, "unknown")
@@ -576,6 +572,16 @@ class NetworkScanner:
             except Exception as e:
                 logger.debug(f"Unexpected error scanning {format_target(ip, port)} - {e}")
                 return None
+            finally:
+                # FIND-07: always close, including when the banner
+                # read is cancelled — previously CancelledError
+                # re-raised before writer.close() and leaked it.
+                if writer is not None:
+                    writer.close()
+                    try:
+                        await writer.wait_closed()
+                    except Exception:
+                        pass
 
     async def get_active_connections(self, scan_id: int = None) -> Tuple[List[Dict[str, Any]], str]:
         """

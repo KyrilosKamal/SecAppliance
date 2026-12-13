@@ -14,7 +14,7 @@ from utils.net_utils import (
     format_target,
     resolve_forward_addresses,
 )
-from utils.scope import is_excluded
+from utils.scope import is_excluded, normalize_address, normalize_network
 from core.coverage import new_coverage, record_failure
 from core.database import DatabaseManager
 from core.signatures import load_signatures_file
@@ -339,7 +339,7 @@ class WebScanner:
     #: Maximum redirect hops followed, each scope-checked (SEC-01).
     MAX_REDIRECTS = 5
 
-    def __init__(self, db_manager: DatabaseManager, signatures_path: str = "config/signatures.json", timeout: int = 10, accept_invalid_certs: bool = False, tls_probe_timeout: float = 3.0, offline: bool = True, web_concurrency: int = 20, rate_limiter=None, exclude=None, authorized_targets=None, resolver=None, dns_timeout: float = 2.0):
+    def __init__(self, db_manager: DatabaseManager, signatures_path: str = "config/signatures.json", timeout: int = 10, accept_invalid_certs: bool = False, tls_probe_timeout: float = 3.0, offline: bool = True, web_concurrency: int = 20, rate_limiter=None, exclude=None, authorized_targets=None, resolver=None, dns_timeout: float = 2.0, authorized_hostname_addresses=None):
         """
         Initialize the web scanner.
 
@@ -363,6 +363,15 @@ class WebScanner:
                 redirect destinations; None uses bounded forward DNS.
             dns_timeout: Seconds to wait for one forward DNS lookup
                 (redirect/initial-target scope checks, NET-01).
+            authorized_hostname_addresses: Mapping hostname -> the
+                address set approved for it at target-resolution time
+                (FIND-03). A redirect to an authorized hostname is
+                followed only when every freshly resolved address is
+                still in that set (or in an authorized network);
+                hostname equality alone never authorizes a changed
+                DNS answer. Without a supplied set, the first
+                validated resolution in this scanner is pinned as the
+                approved set and later answers must stay inside it.
         """
         self.db = db_manager
         self.timeout = aiohttp.ClientTimeout(total=timeout)
@@ -390,10 +399,24 @@ class WebScanner:
         self._authorized_hostnames: Set[str] = set()
         for target in authorized_targets or []:
             try:
-                self._authorized_networks.append(
-                    ipaddress.ip_network(target, strict=False))
+                self._authorized_networks.append(normalize_network(
+                    ipaddress.ip_network(target, strict=False)))
             except ValueError:
                 self._authorized_hostnames.add(str(target).lower().rstrip("."))
+        # FIND-03: approved address set per hostname (normalized).
+        self._approved_hostname_addresses: Dict[str, Set[str]] = {}
+        for name, addrs in (authorized_hostname_addresses or {}).items():
+            key = str(name).lower().rstrip(".")
+            approved = set()
+            for addr in addrs or []:
+                try:
+                    approved.add(str(normalize_address(
+                        ipaddress.ip_address(str(addr).strip("[]")))))
+                except ValueError:
+                    continue
+            if approved:
+                self._approved_hostname_addresses[key] = approved
+                self._authorized_hostnames.add(key)
         # Ports the operator asked to web-scan; set by scan_targets.
         self._authorized_ports: Set[int] = set()
         # Outbound CIRCL request counters shared with the report's provenance note.
@@ -602,13 +625,45 @@ class WebScanner:
 
     def _in_authorized_scope(self, address: str) -> bool:
         try:
-            parsed = ipaddress.ip_address(address)
+            parsed = normalize_address(ipaddress.ip_address(address))
         except ValueError:
             return False
         return any(
             parsed.version == network.version and parsed in network
             for network in self._authorized_networks
         )
+
+    def _within_approved(self, hostname: str, addresses: List[str],
+                         networks_as_baseline: bool = True):
+        """True/False vs the approved set, None when no baseline yet.
+
+        FIND-03: every address must be in the hostname's approved set
+        or in an authorized network. A baseline exists when an
+        approved set was supplied/pinned for the hostname, or when
+        authorized networks exist to check against.
+        """
+        approved = self._approved_hostname_addresses.get(hostname)
+        if approved is None and (not networks_as_baseline
+                                 or not self._authorized_networks):
+            return None
+        for address in addresses:
+            try:
+                normalized = str(normalize_address(
+                    ipaddress.ip_address(address)))
+            except ValueError:
+                return False
+            if approved is not None and normalized in approved:
+                continue
+            if self._in_authorized_scope(address):
+                continue
+            return False
+        return True
+
+    def _pin_approved(self, hostname: str, addresses: List[str]) -> None:
+        if hostname not in self._approved_hostname_addresses:
+            self._approved_hostname_addresses[hostname] = {
+                str(normalize_address(ipaddress.ip_address(a)))
+                for a in addresses}
 
     async def _validated_addresses(self, hostname: str) -> List[str]:
         """Resolve ``hostname`` and exclusion-check EVERY answer (SEC-01).
@@ -679,13 +734,25 @@ class WebScanner:
                 reason = "redirect " + reason
             return False, reason, []
 
-        if next_host == current_host and (
-                next_port == current_port
-                or (current.scheme == "http" and nxt.scheme == "https"
-                    and next_port == 443)):
-            return True, "", addresses
-        if next_host in self._authorized_hostnames and (
-                next_port == original_port or next_port in self._authorized_ports):
+        same_host = next_host == current_host and (
+            next_port == current_port
+            or (current.scheme == "http" and nxt.scheme == "https"
+                and next_port == 443))
+        authorized_host = next_host in self._authorized_hostnames and (
+            next_port == original_port
+            or next_port in self._authorized_ports)
+        if same_host or authorized_host:
+            # FIND-03: hostname equality is not authorization. The
+            # freshly resolved addresses must still lie inside the
+            # approved set / authorized networks; a changed DNS
+            # answer outside them is a rebinding scope escape.
+            within = self._within_approved(next_host, addresses)
+            if within is False:
+                return (False,
+                        "redirect destination is outside the "
+                        "authorized scope", [])
+            if within is None:
+                self._pin_approved(next_host, addresses)
             return True, "", addresses
         if addresses and all(self._in_authorized_scope(a) for a in addresses) and (
                 next_port == original_port or next_port in self._authorized_ports):
@@ -743,17 +810,41 @@ class WebScanner:
                     # the exclusion check that keeps a hostname target
                     # from resolving into excluded space at fetch time.
                     if _hop == 0:
-                        try:
-                            addresses = await self._validated_addresses(host)
-                        except ValueError as exc:
-                            raise ConnectionError(
-                                f"web target {host} was not contacted: "
-                                f"{exc}") from None
-                        pinned.pin(host, addresses)
-                        hop_parts = urlsplit(current_url)
-                        hop_port = hop_parts.port or (
-                            443 if hop_parts.scheme == "https" else 80)
-                        self._preserve_validated(host, hop_port, addresses)
+                        hop_parts0 = urlsplit(current_url)
+                        hop_port0 = hop_parts0.port or (
+                            443 if hop_parts0.scheme == "https" else 80)
+                        preserved = self._validated_endpoints.get(
+                            self._endpoint_key(host, hop_port0))
+                        if preserved:
+                            # FIND-04: operator hostname identity with
+                            # a pinned validated IP (scan_targets):
+                            # connect to that IP, never re-resolve the
+                            # name; Host/SNI keep the hostname.
+                            addresses = list(preserved)
+                            pinned.pin(host, addresses)
+                        else:
+                            try:
+                                addresses = await self._validated_addresses(host)
+                            except ValueError as exc:
+                                raise ConnectionError(
+                                    f"web target {host} was not contacted: "
+                                    f"{exc}") from None
+                            # FIND-03: an initial answer outside the
+                            # approved set is never contacted; with no
+                            # baseline, this validated answer becomes it.
+                            within = self._within_approved(
+                                host, addresses,
+                                networks_as_baseline=False)
+                            if within is False:
+                                raise ConnectionError(
+                                    f"web target {host} was not contacted: "
+                                    "resolved addresses are outside the "
+                                    "authorized scope")
+                            if within is None:
+                                self._pin_approved(host, addresses)
+                            pinned.pin(host, addresses)
+                            self._preserve_validated(
+                                host, hop_port0, addresses)
                 if self.rate_limiter is not None:
                     await self.rate_limiter.acquire()
                 async with session.get(
@@ -1063,8 +1154,18 @@ class WebScanner:
         if own_context:
             self._tls_context[context_key] = (original_url, final_url)
         try:
-            return await self._check_ssl_pinned(
-                host, port, validated, findings)
+            # FIND-06: assess EVERY validated backend independently.
+            # pinned_connect trying addresses until one succeeds
+            # assessed only the first answering backend, so a
+            # misconfigured second backend behind the same name went
+            # unreported. Each backend gets its own pinned assessment
+            # (SNI/cert hostname preserved); findings keep per-peer-IP
+            # attribution, and a backend that cannot be assessed is a
+            # stated not-tested limitation.
+            for address in dict.fromkeys(validated):
+                await self._check_ssl_pinned(
+                    host, port, [address], findings)
+            return findings
         finally:
             if own_context:
                 self._tls_context.pop(context_key, None)
@@ -1080,6 +1181,7 @@ class WebScanner:
         # the only way to learn the dates and the issuer/subject. Doing this first
         # also means the date-bearing finding wins the dedup race below.
         context = self._get_ssl_context(verify=False)
+        inspected = False
         try:
             if self.rate_limiter is not None:
                 await self.rate_limiter.acquire()
@@ -1094,6 +1196,7 @@ class WebScanner:
                 if ssl_obj:
                     der = ssl_obj.getpeercert(binary_form=True)
                     if der:
+                        inspected = True
                         self._inspect_certificate(
                             findings, host, port, der,
                             peer_ip=peer_ip_from_writer(writer))
@@ -1103,8 +1206,21 @@ class WebScanner:
                     await writer.wait_closed()
                 except Exception:
                     pass
+        except asyncio.CancelledError:
+            raise
         except Exception as e:
             logger.debug(f"SSL certificate inspection failed for {format_target(host, port)}: {e}")
+        if not inspected:
+            # FIND-06: this validated backend was not assessed; say so
+            # instead of letting another backend's result stand for it.
+            for address in validated:
+                self._record_limitations([
+                    f"TLS on {format_target(host, port)} via backend "
+                    f"{address} was not tested: certificate inspection "
+                    "could not connect to that validated address; its "
+                    "certificate/protocol/cipher configuration was not "
+                    "assessed."
+                ])
 
         # Then attempt a verified connection to surface the certificate errors that
         # only the verification machinery can name (hostname, untrusted issuer).
@@ -1144,15 +1260,17 @@ class WebScanner:
         # Protocol versions: three-state results, so a flaky port or a local
         # OpenSSL that cannot speak TLS 1.0/1.1 never produces a false all-clear.
         try:
-            protocol_result = await self.scan_protocols(host, port)
+            protocol_result = await self.scan_protocols(
+                host, port, addresses=list(validated))
         except Exception as exc:  # never let this sink the whole port
             logger.debug(f"TLS protocol probe failed for {format_target(host, port)}: {exc}")
             protocol_result = None
         if protocol_result:
             for finding in protocol_findings(protocol_result):
+                extra = dict(finding["extra"])
+                extra.setdefault("peer_ip", validated[0])
                 self._add_ssl_finding(
-                    findings, host, port, finding["type"], dict(finding["extra"])
-                )
+                    findings, host, port, finding["type"], extra)
             self._warn_local_capability(protocol_result)
 
         # Weak cipher groups: only probed once TLS 1.2 is confirmed, and groups
@@ -1160,14 +1278,17 @@ class WebScanner:
         cipher_result = None
         if protocol_result:
             try:
-                cipher_result = await self.scan_ciphers(host, port, protocol_result)
+                cipher_result = await self.scan_ciphers(
+                    host, port, protocol_result,
+                    addresses=list(validated))
             except Exception as exc:  # never let this sink the whole port
                 logger.debug(f"TLS cipher probe failed for {format_target(host, port)}: {exc}")
         if cipher_result:
             for finding in cipher_findings(cipher_result):
+                extra = dict(finding["extra"])
+                extra.setdefault("peer_ip", validated[0])
                 self._add_ssl_finding(
-                    findings, host, port, finding["type"], dict(finding["extra"])
-                )
+                    findings, host, port, finding["type"], extra)
 
         self._record_limitations(
             scan_limitations(host, port, protocol_result, cipher_result)
@@ -1351,14 +1472,21 @@ class WebScanner:
             finding["original_url"] = context[0]
         findings.append(finding)
 
-    async def scan_host(self, host: str, ports: List[int], scan_id: int) -> None:
+    async def scan_host(self, host: str, ports: List[int], scan_id: int,
+                        ip_address: Optional[str] = None) -> None:
         """
         Scan a single host for web vulnerabilities on specified ports.
 
         Args:
-            host: Target hostname or IP.
+            host: Target hostname or IP. For an operator-supplied
+                hostname target this stays the hostname (FIND-04) so
+                Host/SNI/certificate verification name the vhost.
             ports: List of ports to scan (typically 80, 443, 8080, 8443).
             scan_id: The ID of the scan this host belongs to.
+            ip_address: The validated IP of the stored host row when
+                ``host`` is a hostname; connections pin to it and the
+                row lookup uses it. Reverse DNS is never substituted
+                for the operator-supplied name.
         """
         # First, we need to get the host_id from the database for this scan and IP
         # We assume the host has already been added by the network scanner.
@@ -1368,7 +1496,7 @@ class WebScanner:
             SELECT id FROM hosts
             WHERE scan_id = ? AND ip_address = ?
             """,
-            (scan_id, host)
+            (scan_id, ip_address or host)
         )
         row = await cursor.fetchone()
         if not row:
@@ -1389,7 +1517,15 @@ class WebScanner:
                 # Detect the scheme rather than assuming it from the port
                 # number, so HTTPS on a non-standard port is scanned as
                 # TLS instead of plaintext.
-                is_https = await self._is_tls_port(host, port)
+                if ip_address and ip_address != host:
+                    # FIND-04: pin this endpoint to the host row's
+                    # validated IP while keeping hostname identity.
+                    self._preserve_validated(host, port, [ip_address])
+                if ip_address and ip_address != host:
+                    is_https = await self._is_tls_port(
+                        host, port, addresses=[ip_address])
+                else:
+                    is_https = await self._is_tls_port(host, port)
                 url = f"{'https' if is_https else 'http'}://{self._url_host(host)}:{port}"
 
                 # Check headers. Drop any stale final URL first, so a
@@ -1427,13 +1563,21 @@ class WebScanner:
                         # same test the redirect decision applied).
                         validated_final = self._validated_endpoints.get(
                             final_key) or []
+                        # FIND-03: an authorized hostname alone is
+                        # not in scope — its preserved validated
+                        # addresses must still lie inside the
+                        # approved set / authorized networks.
                         in_scope = (
                             final_host == self._endpoint_key(host, port)[0]
-                            or final_host in self._authorized_hostnames
                             or self._in_authorized_scope(final_host)
-                            or (bool(validated_final) and all(
-                                self._in_authorized_scope(address)
-                                for address in validated_final)))
+                            or (bool(validated_final)
+                                and self._within_approved(
+                                    final_host, validated_final)
+                                is not False
+                                and (final_host
+                                     in self._authorized_hostnames
+                                     or all(self._in_authorized_scope(a)
+                                            for a in validated_final))))
                         # The final endpoint gets its own iteration
                         # when it is this host on another candidate
                         # port; assessing it here too would duplicate
@@ -1656,7 +1800,29 @@ class WebScanner:
                 try:
                     # Ports inside a host stay sequential, which keeps the dedup
                     # set and the lookup counters simple.
-                    await self.scan_host(host_row["ip_address"], candidates, scan_id)
+                    # FIND-04: if this IP belongs to an
+                    # operator-supplied hostname's approved set, the
+                    # web identity is that hostname (Host/SNI/cert
+                    # verification), pinned to this row's IP. The
+                    # stored reverse-DNS name is never used here.
+                    identity = host_row["ip_address"]
+                    try:
+                        row_ip = str(normalize_address(ipaddress.ip_address(
+                            host_row["ip_address"].strip("[]"))))
+                    except ValueError:
+                        row_ip = host_row["ip_address"]
+                    for name, approved in \
+                            self._approved_hostname_addresses.items():
+                        if row_ip in approved:
+                            identity = name
+                            break
+                    if identity != host_row["ip_address"]:
+                        await self.scan_host(
+                            identity, candidates, scan_id,
+                            ip_address=host_row["ip_address"])
+                    else:
+                        await self.scan_host(
+                            identity, candidates, scan_id)
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:
