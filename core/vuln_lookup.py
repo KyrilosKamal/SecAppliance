@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from core.signatures import validate_cve_signatures
-from core.versioning import version_in_range
+from core.versioning import classify_version_suffix, version_in_range
 from utils.logger import logger
 
 _DB_RELATIVE = "config/cve_signatures.json"
@@ -105,13 +105,24 @@ def _extract_version_and_suffix(alias: str, text: str):
     ``Apache/2.4.49-1ubuntu4.7`` -> (``2.4.49``, ``-1ubuntu4.7``). The
     suffix is evidence the banner is a distro build, which may carry
     backported fixes invisible to upstream range matching (CVE-03).
+    A pre-release suffix stays in the version (CVE-01:
+    ``Apache/2.4.49-rc1`` -> (``2.4.49-rc1``, None)) so it can never
+    match the final release; ``+build`` metadata is discarded. An
+    unrecognized suffix is returned separately so the caller can
+    downgrade confidence instead of inventing final-release equality.
     """
     match = re.search(
         re.escape(alias) + _VERSION_AFTER + r"([-+~][^\s)]*)?",
         text, re.IGNORECASE)
     if not match:
         return None, None
-    return match.group(1), match.group(2)
+    version, suffix = match.group(1), match.group(2)
+    kind = classify_version_suffix(suffix)
+    if kind in ("prerelease", "patch", "final"):
+        return version + suffix, None
+    if kind == "build":
+        return version, None
+    return version, suffix
 
 
 def get_vulns_for_service(service_name, banner) -> List[Dict[str, Any]]:
@@ -143,13 +154,23 @@ def get_vulns_for_service(service_name, banner) -> List[Dict[str, Any]]:
         if suffix:
             # CVE-03: distro builds backport fixes without changing the
             # upstream version, so this match is not confirmed vulnerable.
+            # CVE-01: an unrecognized suffix is likewise only a
+            # medium-confidence match, never final-release equality.
             confidence = "medium"
-            description = (
-                f"{description} Banner version {version}{suffix} carries a "
-                "distribution packaging suffix; the distribution may have "
-                "backported the fix, so verify the package changelog "
-                "before treating this as confirmed vulnerable."
-            )
+            if classify_version_suffix(suffix) == "ambiguous":
+                description = (
+                    f"{description} Banner version {version}{suffix} carries "
+                    "a suffix that is not recognized as a pre-release or "
+                    "distribution packaging suffix; verify the exact build "
+                    "before treating this as confirmed vulnerable."
+                )
+            else:
+                description = (
+                    f"{description} Banner version {version}{suffix} carries a "
+                    "distribution packaging suffix; the distribution may have "
+                    "backported the fix, so verify the package changelog "
+                    "before treating this as confirmed vulnerable."
+                )
         findings.append({
             "cve": entry["cve"],
             "severity": entry.get("severity", "INFO"),

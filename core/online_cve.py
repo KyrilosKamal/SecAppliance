@@ -5,8 +5,16 @@ product-version filter: a `version` query parameter is accepted and silently
 ignored. The banner version is therefore matched locally against each
 record's ``containers.cna.affected[]`` CPEs and version ranges
 (``core.versioning``), and every finding is labelled with how it matched:
-``cpe``/``range``/``exact`` (high confidence) or ``product`` (the record
-carries no machine-readable versions; low confidence). Ranges are honoured,
+``cpe``/``range``/``exact`` (high confidence), ``cpe_wildcard`` (a CPE
+with a wildcard part/vendor/product/version; low-confidence
+informational, never high) or ``product`` (the record carries no
+machine-readable versions; low confidence). CPE 2.3 components are
+parsed with their backslash escapes, ``-`` (NA) never matches, and the
+CPE part/vendor/product must agree with the queried product — a record
+for a different product is not a match and does not fall back to a
+product-only guess. The per-request cap is reported through ``stats``
+(``records_returned``/``cap_hit``) so a truncated lookup is a stated
+scan limitation, never a claim of completeness. Ranges are honoured,
 so ``nginx/1.18.0`` matches no record whose advisories state versions such
 as ``through 1.6.2``. Matched findings are enriched with CISA KEV and
 FIRST EPSS data (``core.enrichment``); unknowns stay unknown.
@@ -24,7 +32,9 @@ from typing import Any, Dict, List, Optional, Tuple
 import aiohttp
 
 from core.enrichment import enrich_findings
-from core.versioning import compare_versions, version_in_range
+from core.versioning import (
+    classify_version_suffix, compare_versions, version_in_range,
+)
 from utils.logger import logger
 
 #: Verified working search route. Returns a flat JSON list of CVE 5.1 records.
@@ -53,13 +63,31 @@ LOOKUP_TIMEOUT = 10.0
 #: are ~130 KB unconstrained, which is wasted work for a report section.
 MAX_RESULTS = 25
 
-_SSH_RE = re.compile(r"OpenSSH[_-](\d+(?:\.\d+)*)", re.IGNORECASE)
-_SLASH_RE = re.compile(r"\b([A-Za-z][A-Za-z0-9._+-]*)/(\d+(?:\.\d+)*)")
+_SUFFIX = r"([-~+][A-Za-z0-9][A-Za-z0-9._-]*)?"
+_SSH_RE = re.compile(
+    r"OpenSSH[_-](\d+(?:\.\d+)*)" + _SUFFIX, re.IGNORECASE)
+_SLASH_RE = re.compile(
+    r"\b([A-Za-z][A-Za-z0-9._+-]*)/(\d+(?:\.\d+)*)" + _SUFFIX)
 #: Products whose banners use "Name version" instead of "Name/version".
 _SPACE_RE = re.compile(
-    r"\b(vsftpd|exim|postfix|samba|mysql|realvnc)[\s_-]+v?(\d+(?:\.\d+)*)",
+    r"\b(vsftpd|exim|postfix|samba|mysql|realvnc)[\s_-]+v?"
+    r"(\d+(?:\.\d+)*)" + _SUFFIX,
     re.IGNORECASE,
 )
+
+
+def _banner_version(numeric: str, suffix: Optional[str]) -> str:
+    """Banner version with pre-release/ambiguous suffixes preserved.
+
+    Packaging (``-1ubuntu``) and ``+build`` suffixes are discarded
+    (CVE-01); a pre-release (``-rc1``) stays, so it can never match the
+    final release, and an ambiguous suffix stays so matching can
+    downgrade confidence instead of inventing equality.
+    """
+    if suffix and classify_version_suffix(suffix) in (
+            "prerelease", "ambiguous", "patch", "final"):
+        return numeric + suffix
+    return numeric
 
 
 def parse_banner(banner: str) -> Optional[Tuple[str, str]]:
@@ -70,7 +98,9 @@ def parse_banner(banner: str) -> Optional[Tuple[str, str]]:
 
     Returns:
         A lowercase ``(product, version)`` tuple, or None when nothing matches.
-        The version keeps only its numeric components: ``8.9p1`` -> ``8.9``.
+        Attached patch letters are dropped (``8.9p1`` -> ``8.9``), as are
+        packaging/``+build`` suffixes; a hyphenated pre-release is kept
+        (``Apache/2.4.49-rc1`` -> ``2.4.49-rc1``).
 
     Examples:
         >>> parse_banner("SSH-2.0-OpenSSH_8.9p1")
@@ -85,11 +115,12 @@ def parse_banner(banner: str) -> Optional[Tuple[str, str]]:
 
     match = _SSH_RE.search(banner)
     if match:
-        return ("openssh", match.group(1))
+        return ("openssh", _banner_version(match.group(1), match.group(2)))
 
     match = _SLASH_RE.search(banner)
     if match:
-        product, version = match.group(1).lower(), match.group(2)
+        product = match.group(1).lower()
+        version = _banner_version(match.group(2), match.group(3))
         # "Server: OpenSSH/9.6" and "SSH-2.0/..." would otherwise key on "ssh".
         if product in ("ssh", "sshd"):
             return ("openssh", version)
@@ -97,7 +128,8 @@ def parse_banner(banner: str) -> Optional[Tuple[str, str]]:
 
     match = _SPACE_RE.search(banner)
     if match:
-        return (match.group(1).lower(), match.group(2))
+        return (match.group(1).lower(),
+                _banner_version(match.group(2), match.group(3)))
 
     return None
 
@@ -142,28 +174,171 @@ def _range_from_version_entry(entry: Dict[str, Any]) -> Optional[Dict[str, str]]
     return None
 
 
+#: CPE 2.3 component names after the ``cpe:2.3`` prefix.
+_CPE_COMPONENTS = (
+    "part", "vendor", "product", "version", "update", "edition",
+    "language", "sw_edition", "target_sw", "target_hw", "other",
+)
+
+
+def parse_cpe23(value) -> Optional[Dict[str, Any]]:
+    """Parse a CPE 2.3 formatted string into its components (CVE-02).
+
+    Backslash escapes are honoured: ``\\:`` and ``\\\\`` inside a
+    component do not split it, and the returned values are unescaped
+    (``2.4.49\\-rc1`` -> version ``2.4.49-rc1``). A component that is
+    exactly ``*`` is ANY (wildcard) and exactly ``-`` is NA; the
+    escaped forms ``\\*``/``\\-`` are literal values, tracked in
+    ``escaped_components`` so they are never read as wildcard/NA.
+    Missing trailing components are ANY. Returns None for anything
+    that is not a well-formed ``cpe:2.3:...`` string with at least
+    part/vendor/product/version.
+    """
+    if not value or not isinstance(value, str):
+        return None
+    components: List[str] = []
+    escaped: List[bool] = []
+    current: List[str] = []
+    current_escaped = False
+    index = 0
+    while index < len(value):
+        char = value[index]
+        if char == "\\":
+            if index + 1 >= len(value):
+                return None  # dangling escape
+            current.append(value[index + 1])
+            current_escaped = True
+            index += 2
+            continue
+        if char == ":":
+            components.append("".join(current))
+            escaped.append(current_escaped)
+            current, current_escaped = [], False
+            index += 1
+            continue
+        current.append(char)
+        index += 1
+    components.append("".join(current))
+    escaped.append(current_escaped)
+    if len(components) < 6:
+        return None
+    if components[0].lower() != "cpe" or components[1] != "2.3":
+        return None
+    values = components[2:2 + len(_CPE_COMPONENTS)]
+    if any(not component for component in values[:4]):
+        return None
+    values += ["*"] * (len(_CPE_COMPONENTS) - len(values))
+    parsed: Dict[str, Any] = dict(
+        zip(_CPE_COMPONENTS, values, strict=True))
+    parsed["escaped_components"] = tuple(
+        name for name, was_escaped in zip(
+            _CPE_COMPONENTS, escaped[2:2 + len(_CPE_COMPONENTS)],
+            strict=False)
+        if was_escaped)
+    return parsed
+
+
+def _cpe_component_state(parsed: Dict[str, Any], name: str) -> str:
+    """``wildcard``/``na``/``value`` for one CPE component."""
+    value = parsed.get(name)
+    if name in (parsed.get("escaped_components") or ()):
+        return "value"
+    if value == "*":
+        return "wildcard"
+    if value == "-":
+        return "na"
+    return "value"
+
+
+def _cpe_identity(parsed: Dict[str, Any], product: str) -> str:
+    """Validate CPE part/vendor/product against the queried product.
+
+    Returns ``match`` (application part, vendor and product agree with
+    the CPE dictionary names for the banner product), ``wildcard``
+    (some identity component is ANY), ``na`` (some component is NA —
+    never a match) or ``mismatch`` (a different part/vendor/product).
+    With no queried product (the boolean back-compat wrapper) identity
+    cannot be validated and only part/NA/wildcard rules apply.
+    """
+    states = {name: _cpe_component_state(parsed, name)
+              for name in ("part", "vendor", "product")}
+    if "na" in states.values():
+        return "na"
+    part = str(parsed.get("part") or "").lower()
+    if states["part"] == "value" and part != "a":
+        return "mismatch"
+    if product:
+        expected_vendor, expected_product = VENDOR_HINTS.get(
+            product, (product, product))
+        allowed_vendors = {expected_vendor.lower(), product.lower()}
+        allowed_products = {expected_product.lower(), product.lower()}
+        if states["vendor"] == "value" and str(
+                parsed.get("vendor") or "").lower() not in allowed_vendors:
+            return "mismatch"
+        if states["product"] == "value" and str(
+                parsed.get("product") or "").lower() not in allowed_products:
+            return "mismatch"
+    if "wildcard" in states.values():
+        return "wildcard"
+    return "match"
+
+
+def _downgrade_ambiguous(match: Dict[str, str],
+                         version: str) -> Dict[str, str]:
+    """Ambiguous banner suffix: never a high-confidence match (CVE-01)."""
+    for index, char in enumerate(str(version)):
+        if char in "-~" and index > 0:
+            if classify_version_suffix(str(version)[index:]) == "ambiguous":
+                return {**match, "confidence": "low"}
+            break
+    return match
+
+
 def _match_record(record: Dict[str, Any], product: str,
                   version: str) -> Optional[Dict[str, str]]:
     """Decide how a record matches the scanned product/version.
 
     Returns {"match_type", "confidence"} or None for no match. CPE and
-    range/exact version evidence is high confidence; a record with no
+    range/exact version evidence is high confidence; a wildcard CPE
+    (ANY part/vendor/product/version) is at most a low-confidence
+    informational ``cpe_wildcard`` match; NA never matches; a CPE for a
+    different part/vendor/product never matches and suppresses the
+    product-only fallback for its affected entry. A record with no
     machine-readable version data at all is kept as a low-confidence
     product-level match, labelled as such rather than implied exact.
     """
     saw_version_data = False
+    wildcard_candidate = False
     for affected in _affected_entries(record):
+        saw_valid_cpe = False
+        identity_compatible = False
         for cpe in affected.get("cpes") or []:
-            parts = str(cpe).split(":")
-            # cpe:2.3:a:vendor:product:version:...
-            if len(parts) < 6:
+            parsed = parse_cpe23(str(cpe))
+            if parsed is None:
                 continue
+            saw_valid_cpe = True
             saw_version_data = True
-            cpe_version = parts[5]
-            if cpe_version in ("*", "-"):
+            identity = _cpe_identity(parsed, product)
+            if identity in ("mismatch", "na"):
                 continue
-            if compare_versions(version, cpe_version) == 0:
-                return {"match_type": "cpe", "confidence": "high"}
+            identity_compatible = True
+            version_state = _cpe_component_state(parsed, "version")
+            if version_state == "na":
+                continue
+            if version_state == "wildcard" or identity == "wildcard":
+                # ANY anywhere in the identity/version: informational
+                # only, and only if nothing stronger matches later.
+                if version_state == "wildcard" or compare_versions(
+                        version, str(parsed.get("version"))) == 0:
+                    wildcard_candidate = True
+                continue
+            if compare_versions(version, str(parsed.get("version"))) == 0:
+                return _downgrade_ambiguous(
+                    {"match_type": "cpe", "confidence": "high"}, version)
+        if saw_valid_cpe and not identity_compatible:
+            # This entry's versions[] describe the other product (or an
+            # NA identity); they are not evidence for the queried one.
+            continue
         for entry in affected.get("versions") or []:
             if not isinstance(entry, dict):
                 continue
@@ -174,13 +349,24 @@ def _match_record(record: Dict[str, Any], product: str,
             if rng:
                 saw_version_data = True
                 if version_in_range(version, rng):
-                    return {"match_type": "range", "confidence": "high"}
+                    return _downgrade_ambiguous(
+                        {"match_type": "range", "confidence": "high"},
+                        version)
                 continue
             text = str(entry.get("version") or "").strip()
-            if text and text != "*":
+            if text == "*":
+                saw_version_data = True
+                wildcard_candidate = True
+            elif text == "-":
+                saw_version_data = True
+            elif text:
                 saw_version_data = True
                 if compare_versions(version, text) == 0:
-                    return {"match_type": "exact", "confidence": "high"}
+                    return _downgrade_ambiguous(
+                        {"match_type": "exact", "confidence": "high"},
+                        version)
+    if wildcard_candidate:
+        return {"match_type": "cpe_wildcard", "confidence": "low"}
     if not saw_version_data:
         return {"match_type": "product", "confidence": "low"}
     return None
@@ -251,6 +437,31 @@ def _bump(stats: Optional[Dict[str, int]], key: str) -> None:
         stats[key] = stats.get(key, 0) + 1
 
 
+def _record_cap(stats: Optional[Dict[str, int]], limit: int) -> None:
+    """Mark a lookup as truncated at ``limit`` records/findings."""
+    if stats is not None:
+        stats["cap_hit"] = 1
+        stats["cap_limit"] = int(limit)
+
+
+def truncation_limitation(
+        stats: Optional[Dict[str, int]]) -> Optional[str]:
+    """Scan-limitation note for a capped online lookup (CVE-03).
+
+    Returns None when no cap was hit. Callers add the note to the
+    scan limitations so HTML/JSON/SARIF never claim the online CVE
+    results are complete when the record cap may have hidden more.
+    """
+    if not stats or not stats.get("cap_hit"):
+        return None
+    limit = stats.get("cap_limit") or MAX_RESULTS
+    return (
+        f"Online CVE lookup hit the {limit}-record cap; additional "
+        "matching records may exist, so online CVE results are not "
+        "complete."
+    )
+
+
 async def _fetch_records(session: aiohttp.ClientSession, vendor: str, product: str,
                          stats: Optional[Dict[str, int]] = None) -> List[Any]:
     """Perform the single API request and return the raw record list."""
@@ -291,6 +502,10 @@ async def lookup_online_cves(
         stats: Optional counter dict. ``stats["calls"]`` is incremented for every
             outbound request and ``stats["errors"]`` for every failed one, which
             lets the caller tell "no matches" apart from "online layer down".
+            ``stats["records_returned"]`` accumulates the records each
+            response carried, and ``stats["cap_hit"]``/``stats["cap_limit"]``
+            are set when the per-request record cap (or the findings cap)
+            may have truncated the result (CVE-03).
 
     Returns:
         Dicts with ``cve_id``, ``summary``, ``severity`` and ``cvss_score``.
@@ -328,6 +543,14 @@ async def lookup_online_cves(
         _fail()
         return []
 
+    if stats is not None:
+        stats["records_returned"] = (
+            stats.get("records_returned", 0) + len(records))
+        if len(records) >= MAX_RESULTS:
+            # A full page at the per-request cap: more records may
+            # exist beyond it, so the result is not complete.
+            _record_cap(stats, MAX_RESULTS)
+
     findings: List[Dict[str, Any]] = []
     seen = set()
     for record in records:
@@ -354,6 +577,8 @@ async def lookup_online_cves(
         f"CIRCL lookup {banner_key(product, version)}: "
         f"{len(findings)} finding(s) from {len(records)} record(s)"
     )
+    if len(findings) > max_results:
+        _record_cap(stats, max_results)
     return findings[:max_results]
 
 
@@ -392,6 +617,8 @@ async def lookup_with_cache(
             logger.warning(f"Discarding unparseable CVE cache entry for {key}")
             cached_findings = None
         if isinstance(cached_findings, list):
+            if len(cached_findings) > max_results:
+                _record_cap(stats, max_results)
             return cached_findings[:max_results]
 
     findings = await lookup_online_cves(session, banner, max_results=max_results, stats=stats)
