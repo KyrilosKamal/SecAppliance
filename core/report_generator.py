@@ -95,9 +95,12 @@ def _web_finding(row) -> dict:
     """One canonical web finding from a stored vulnerability row."""
     finding = {
         "source": "web",
-        # Effective target IP: the finding's own endpoint when stored
-        # (FIND-01), else the host row's address (legacy rows).
-        "ip": row.get("target_ip") or row.get("ip_address"),
+        # Effective target IP (FIND-01/FIND-02): the finding's actual
+        # connected peer when identity is stored — unknown peer stays
+        # None, never the host row's address. Legacy rows (no stored
+        # identity) keep the host identity.
+        "ip": (row.get("target_ip") if row.get("target_host")
+               else row.get("target_ip") or row.get("ip_address")),
         "port": row.get("port"),
         # Final-endpoint protocol attribution (WEB-01) travels
         # into JSON/SARIF instead of being dropped here.
@@ -112,6 +115,9 @@ def _web_finding(row) -> dict:
     for key in ("target_host", "target_url", "original_url", "final_url"):
         if row.get(key):
             finding[key] = row[key]
+    if row.get("target_host"):
+        # Explicit even when unknown (None), FIND-02.
+        finding["target_ip"] = row.get("target_ip")
     return finding
 
 
@@ -578,7 +584,8 @@ def _sarif_result(finding) -> dict:
             "matchedVersion": finding.get("matched_version"),
             "kev": finding.get("kev"),
             "epssScore": finding.get("epss_score"),
-            **({"targetHost": finding["target_host"]}
+            **({"targetHost": finding["target_host"],
+                "targetIp": finding.get("target_ip")}
                if finding.get("target_host") else {}),
             **({"targetUrl": finding["target_url"]}
                if finding.get("target_url") else {}),
@@ -948,7 +955,10 @@ def _vuln_row(row, target_display: bool = False) -> dict:
         "final_url": row[11] if len(row) > 11 else None,
     }
     if target_display:
-        vuln["target_display"] = format_target(row[4], row[5])
+        # Unknown actual peer (FIND-02) is explicit, never substituted.
+        vuln["target_display"] = (
+            format_target(row[4], row[5]) if row[4]
+            else f"unknown:{row[5]}" if row[5] else "unknown")
     return vuln
 
 
@@ -1303,14 +1313,14 @@ class _StreamingReportData:
         return self._rows(
             f"""
             SELECT v.title, v.severity, v.description, v.remediation,
-                   COALESCE(v.target_ip, h.ip_address), v.port, v.protocol,
+                   CASE WHEN v.target_host IS NOT NULL THEN v.target_ip ELSE COALESCE(v.target_ip, h.ip_address) END, v.port, v.protocol,
                    v.target_host, v.target_ip, v.target_url,
                    v.original_url, v.final_url
             FROM vulnerabilities v
             JOIN hosts h ON v.host_id = h.id
             WHERE h.scan_id = ?
             ORDER BY {_severity_rank_sql('v.severity')},
-                     COALESCE(v.target_ip, h.ip_address), v.port, v.id
+                     CASE WHEN v.target_host IS NOT NULL THEN v.target_ip ELSE COALESCE(v.target_ip, h.ip_address) END, v.port, v.id
             """, (self.scan_id,), _vuln_row)
 
     def grouped_vulns_items(self):
@@ -1323,21 +1333,21 @@ class _StreamingReportData:
         rows = self._rows(
             f"""
             SELECT v.title, v.severity, v.description, v.remediation,
-                   COALESCE(v.target_ip, h.ip_address), v.port, v.protocol,
+                   CASE WHEN v.target_host IS NOT NULL THEN v.target_ip ELSE COALESCE(v.target_ip, h.ip_address) END, v.port, v.protocol,
                    v.target_host, v.target_ip, v.target_url,
                    v.original_url, v.final_url
             FROM vulnerabilities v
             JOIN hosts h ON v.host_id = h.id
             JOIN (
-                SELECT COALESCE(v2.target_ip, h2.ip_address) AS ip,
+                SELECT CASE WHEN v2.target_host IS NOT NULL THEN v2.target_ip ELSE COALESCE(v2.target_ip, h2.ip_address) END AS ip,
                        MIN({_severity_rank_sql('v2.severity')}) AS min_rank
                 FROM vulnerabilities v2
                 JOIN hosts h2 ON v2.host_id = h2.id
                 WHERE h2.scan_id = ?
-                GROUP BY COALESCE(v2.target_ip, h2.ip_address)
-            ) g ON g.ip = COALESCE(v.target_ip, h.ip_address)
+                GROUP BY CASE WHEN v2.target_host IS NOT NULL THEN v2.target_ip ELSE COALESCE(v2.target_ip, h2.ip_address) END
+            ) g ON g.ip IS CASE WHEN v.target_host IS NOT NULL THEN v.target_ip ELSE COALESCE(v.target_ip, h.ip_address) END
             WHERE h.scan_id = ?
-            ORDER BY g.min_rank, COALESCE(v.target_ip, h.ip_address),
+            ORDER BY g.min_rank, CASE WHEN v.target_host IS NOT NULL THEN v.target_ip ELSE COALESCE(v.target_ip, h.ip_address) END,
                      {_severity_rank_sql('v.severity')}, v.port, v.id
             """, (self.scan_id, self.scan_id),
             lambda row: _vuln_row(row, target_display=True))
@@ -1835,7 +1845,7 @@ class HTMLReportGenerator:
         """
         query = """
             SELECT v.title, v.severity, v.description, v.remediation,
-                   COALESCE(v.target_ip, h.ip_address), v.port, v.protocol,
+                   CASE WHEN v.target_host IS NOT NULL THEN v.target_ip ELSE COALESCE(v.target_ip, h.ip_address) END, v.port, v.protocol,
                    v.target_host, v.target_ip, v.target_url,
                    v.original_url, v.final_url
             FROM vulnerabilities v
@@ -1848,7 +1858,7 @@ class HTMLReportGenerator:
                          WHEN 'LOW' THEN 3
                          ELSE 4
                      END,
-                     COALESCE(v.target_ip, h.ip_address),
+                     CASE WHEN v.target_host IS NOT NULL THEN v.target_ip ELSE COALESCE(v.target_ip, h.ip_address) END,
                      v.port,
                      v.id
         """
