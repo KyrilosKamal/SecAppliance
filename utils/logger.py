@@ -126,6 +126,13 @@ def attach_file_handler(logger: logging.Logger, log_path: Path | str, level: int
         logger.warning(f"File logging disabled, writing to console only ({path}): {exc}")
         return False
 
+    # DATA-01: the log can name targets/findings; owner-only on POSIX.
+    try:
+        from utils.fs_permissions import ensure_private_file
+
+        ensure_private_file(path)
+    except Exception:
+        pass
     file_handler.setLevel(logger.level if level is None else level)
     file_handler.setFormatter(logging.Formatter(fmt=LOG_FORMAT, datefmt=LOG_DATE_FORMAT))
     logger.addHandler(file_handler)
