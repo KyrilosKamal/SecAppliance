@@ -64,6 +64,18 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
     SARIF rules) scales with distinct finding titles/targets, and
     the HTML/JSON host inventory holds one page of hosts at a time.
 
+### Changed
+- **Audit-3 Phase L — sample report + screenshot regeneration**:
+  `docs/sample-report.html` and `docs/report-screenshot.png` were
+  regenerated from a current loopback fixture scan (expired
+  self-signed TLS service, plain HTTP service and SSH banner on
+  127.0.0.1, offline mode, operator `sample`), so they show the
+  current report layout and the **Risk Index (heuristic)** wording
+  instead of the pre-rename "Risk Score". Every finding in the
+  sample is produced by the scanner against those local fixture
+  services; no external data is presented. A regression test guards
+  the committed sample against going stale again.
+
 ## [3.2.0] - 2026-12-13
 
 Security and reliability release: audit-2 Phases E–H (security

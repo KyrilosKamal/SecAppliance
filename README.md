@@ -16,7 +16,7 @@ It discovers live hosts, scans ports, grabs service banners, checks web services
 
 ![Sample executive report](docs/report-screenshot.png)
 
-*Sample executive report from a loopback scan (expired self-signed TLS service + SSH banner, offline mode). Full sanitized sample: [docs/sample-report.html](docs/sample-report.html).*
+*Sample executive report from a loopback fixture scan (expired self-signed TLS service, plain HTTP service and SSH banner on 127.0.0.1, offline mode, operator `sample`). Full sample: [docs/sample-report.html](docs/sample-report.html).*
 
 ---
 
