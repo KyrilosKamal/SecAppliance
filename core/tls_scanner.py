@@ -403,21 +403,87 @@ def _client_context(version=None):
     return context
 
 
-async def _default_connect(host, port, context):
-    server_hostname = None if is_ip_address(host) else host
-    return await asyncio.open_connection(
-        host, port, ssl=context, server_hostname=server_hostname
-    )
+async def pinned_connect(host, port, context, addresses, timeout=None):
+    """Connect to a pre-validated address, preserving SNI (SEC-04).
+
+    ``addresses`` is the scope-validated address set for ``host``; the
+    connection goes to one of those addresses (tried in order, last
+    error raised), never to whatever system DNS would answer at
+    connect time. ``host`` stays the TLS server_hostname so SNI and
+    certificate hostname verification still name the intended host.
+    For an IP-literal target the literal is the server_hostname only
+    when the context verifies hostnames (so an IP SAN can match);
+    unverified probes send no IP SNI, as before.
+    """
+    if not addresses:
+        raise OSError(
+            f"refusing to connect to {host!r}: no validated addresses "
+            "(SEC-04)")
+    name = str(host).strip()
+    if name.startswith("[") and name.endswith("]"):
+        name = name[1:-1]
+    name = name.split("%", 1)[0]
+    if is_ip_address(name) and not context.check_hostname:
+        server_hostname = None
+    else:
+        server_hostname = name
+    # Split the caller's budget across the validated set: a first
+    # address that hangs (not just refuses — e.g. a non-local 127.0.0.2
+    # on macOS/Windows) must not eat the whole timeout before the
+    # serving address is tried.
+    per_attempt = (timeout / len(addresses)) if timeout else None
+    last_error = None
+    for address in addresses:
+        try:
+            return await asyncio.wait_for(
+                asyncio.open_connection(
+                    address, port, ssl=context,
+                    server_hostname=server_hostname),
+                timeout=per_attempt)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            last_error = exc
+    raise last_error
 
 
-async def probe_protocol(host, port, protocol, timeout, connect=None, limiter=None):
+async def _default_connect(host, port, context, addresses=None, timeout=None):
+    """Pinned connect; fail closed for an unvalidated hostname.
+
+    An IP-literal target connects to that IP. A hostname without a
+    validated address set is never handed to system DNS (SEC-04):
+    the caller (web_scanner) validates and pins first.
+    """
+    if not addresses:
+        name = str(host).strip().strip("[]")
+        if is_ip_address(name):
+            addresses = [name]
+        else:
+            raise OSError(
+                f"refusing to resolve unvalidated hostname {host!r}: "
+                "no pinned addresses (SEC-04)")
+    return await pinned_connect(host, port, context, addresses, timeout=timeout)
+
+
+def _effective_connect(connect, addresses, timeout=None):
+    """The injected connect seam, or the pinned default (SEC-04)."""
+    if connect is not None:
+        return connect
+
+    async def pinned(host, port, context):
+        return await _default_connect(host, port, context, addresses, timeout=timeout)
+
+    return pinned
+
+
+async def probe_protocol(host, port, protocol, timeout, connect=None, limiter=None, addresses=None):
     """Probe one protocol version against a target. Never raises.
 
     Returns:
         ``{"protocol", "state": "accepted"|"rejected"|"not_testable", "detail"}``
     """
     context = _client_context(PROTOCOLS[protocol])
-    connect = connect or _default_connect
+    connect = _effective_connect(connect, addresses, timeout)
     writer = None
     try:
         if limiter is not None:
@@ -531,13 +597,13 @@ async def _capability_ok(protocol: str) -> bool:
     return _capability_cache[protocol]
 
 
-async def scan_protocols(host, port, timeout, connect=None, limiter=None):
+async def scan_protocols(host, port, timeout, connect=None, limiter=None, addresses=None):
     """Probe the four protocol versions, with a baseline to avoid false alarms.
 
     The baseline handshake runs first: if it fails, the port is flaky or not
     TLS, and every protocol is ``not_testable`` rather than ``rejected``.
     """
-    connect = connect or _default_connect
+    connect = _effective_connect(connect, addresses, timeout)
 
     baseline_writer = None
     try:
@@ -641,7 +707,7 @@ def _group_context(group: str):
     return context
 
 
-async def probe_cipher_group(host, port, group, timeout, connect=None, limiter=None):
+async def probe_cipher_group(host, port, group, timeout, connect=None, limiter=None, addresses=None):
     """Probe one weak cipher group against a target. Never raises.
 
     Returns:
@@ -656,7 +722,7 @@ async def probe_cipher_group(host, port, group, timeout, connect=None, limiter=N
             "group": group, "state": "not_testable", "cipher": None,
             "detail": f"this machine's OpenSSL cannot offer {group} ciphers",
         }
-    connect = connect or _default_connect
+    connect = _effective_connect(connect, addresses, timeout)
     writer = None
     try:
         context = _group_context(group)
@@ -694,7 +760,7 @@ async def probe_cipher_group(host, port, group, timeout, connect=None, limiter=N
                 pass
 
 
-async def scan_ciphers(host, port, protocol_result, timeout, connect=None, limiter=None):
+async def scan_ciphers(host, port, protocol_result, timeout, connect=None, limiter=None, addresses=None):
     """Probe every weak cipher group, only when TLS 1.2 was confirmed.
 
     A server that does not speak TLS 1.2 would fail every pinned-1.2 probe and
@@ -716,7 +782,8 @@ async def scan_ciphers(host, port, protocol_result, timeout, connect=None, limit
     out_results, ciphers, details = {}, {}, {}
     for group in CIPHER_GROUPS:
         probe = await probe_cipher_group(
-            host, port, group, timeout, connect=connect, limiter=limiter
+            host, port, group, timeout, connect=connect, limiter=limiter,
+            addresses=addresses
         )
         out_results[group] = probe["state"]
         ciphers[group] = probe["cipher"]

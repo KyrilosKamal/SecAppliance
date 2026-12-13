@@ -7,6 +7,33 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
 
 ## [Unreleased]
 
+### Fixed
+- **Audit-3 Phase I — TLS pinning + final-endpoint assessment**
+  (external audit, verified in code; audit-3 IDs, unrelated to the
+  earlier SEC-04/WEB-04 notes):
+  - SEC-04 (P1): TLS probes no longer bypass the validated DNS pin.
+    Certificate inspection, the verified handshake, the protocol and
+    cipher probes and the non-standard-port TLS probe previously
+    connected to the hostname, letting system DNS answer again at
+    connect time — a changed answer could take the scanner to an
+    address that was never scope/exclusion-checked. The validated
+    address set is now preserved per endpoint (initial target and
+    final redirect endpoint) from HTTP/redirect validation and every
+    TLS connection is pinned to it, with the hostname preserved as
+    SNI / certificate hostname. With no validated set available the
+    TLS check is recorded as not tested (fail closed, no system-DNS
+    fallback); IP-literal targets connect to that IP.
+  - WEB-04 (P2): an https -> https redirect now assesses the final
+    TLS endpoint, not only the original. TLS assessment follows the
+    final URL regardless of the original scheme: a differing final
+    endpoint inside the authorized scope/web ports is assessed with
+    findings attributed to the final host and the original URL as
+    context (the original endpoint is still assessed too, deduped per
+    endpoint, and an endpoint that gets its own iteration is not
+    probed twice); a final endpoint outside the scope/web ports is
+    recorded as a not-tested limitation, as in the WEB-01
+    http -> https branch.
+
 ## [3.2.0] - 2026-12-13
 
 Security and reliability release: audit-2 Phases E–H (security
