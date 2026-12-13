@@ -187,7 +187,7 @@ _NO_RECORDS_ERRNOS = frozenset(
         -5,
         11004,  # WSANO_DATA on Windows
     ) if value is not None
-)
+) - _NXDOMAIN_ERRNOS  # Windows maps EAI_NODATA onto 11001 too
 
 
 def dns_failure_reason(exc: BaseException,
