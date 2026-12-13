@@ -307,7 +307,7 @@
                         <h3 class="finding-title">{{ vuln.title }}</h3>
                         <div class="finding-meta">
                             <span class="severity-tag {{ vuln.severity|lower }}">{{ vuln.severity }}</span>
-                            <span class="finding-target">{{ vuln.target_display|default(host_ip) }}/{{ vuln.protocol|default('TCP')|upper }}</span>
+                            <span class="finding-target">{{ vuln.target_display|default(host_ip) }}/{{ vuln.protocol|default('TCP')|upper }}{% if vuln.target_host %} ({{ vuln.target_host }}){% endif %}</span>
                         </div>
                     </div>
                     <div class="finding-body">
