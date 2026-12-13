@@ -7,6 +7,41 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
 
 ## [Unreleased]
 
+## [3.3.3] - 2026-12-13
+
+Patch release (audit 8): scope consistency and TLS reporting
+accuracy. No new features; default scans still make zero
+external calls.
+
+### Fixed
+- **Audit-8 NEW-02 — 6to4 scope classification was inconsistent.**
+  Address-level checks unwrapped 6to4 (`2002:0a14:1e28::1` embeds
+  10.20.30.40), but `normalize_network()` only unwrapped
+  IPv4-mapped networks, so `is_internal_target()` treated a 6to4
+  target embedding a private IPv4 as external and `count_hosts()`
+  ignored IPv4 exclusions for 6to4 targets (and 6to4 exclusions
+  for IPv4 targets). 6to4 networks now normalize to their
+  embedded IPv4 network, and host counting translates IPv4
+  exclusions into the target's transition-form address space
+  without undercounting the IPv6 range the scanner expands.
+  Teredo remains deliberately not unwrapped.
+- **Audit-8 NEW-03 — unparseable TLS certificate reported as
+  inspected.** `_check_ssl_pinned` marked a backend inspected as
+  soon as DER bytes arrived; if certificate parsing then failed,
+  the not-tested limitation was lost. `_inspect_certificate()`
+  now returns success/failure and only a successfully analysed
+  certificate counts as inspected; an unparseable certificate
+  records a precise not-tested limitation. The
+  certificate-inspection limitation no longer overstates that
+  protocol/cipher configuration was not assessed — those probes
+  run independently and report their own limitations.
+
+### Corrected
+- **Audit-8 NEW-01 — v3.3.2 release body.** The published
+  v3.3.2 release notes body was corrected after publication
+  (owner/repository spelling `KyrilosKamal`); no code or tag
+  change.
+
 ## [3.3.2] - 2026-12-13
 
 Patch release (audit 7): scope and assessment correctness. No new
