@@ -534,7 +534,8 @@ class WebScanner:
             await self.rate_limiter.acquire()
         try:
             _, writer = await asyncio.wait_for(
-                pinned_connect(host, port, context, validated),
+                pinned_connect(host, port, context, validated,
+                               timeout=self.tls_probe_timeout),
                 timeout=self.tls_probe_timeout,
             )
             tls = True
@@ -1043,7 +1044,8 @@ class WebScanner:
             if self.rate_limiter is not None:
                 await self.rate_limiter.acquire()
             _, writer = await asyncio.wait_for(
-                pinned_connect(host, port, context, validated),
+                pinned_connect(host, port, context, validated,
+                               timeout=self.timeout.total),
                 timeout=self.timeout.total
             )
             try:
@@ -1070,7 +1072,8 @@ class WebScanner:
             if self.rate_limiter is not None:
                 await self.rate_limiter.acquire()
             _, writer = await asyncio.wait_for(
-                pinned_connect(host, port, verify_context, validated),
+                pinned_connect(host, port, verify_context, validated,
+                               timeout=self.timeout.total),
                 timeout=self.timeout.total
             )
             writer.close()

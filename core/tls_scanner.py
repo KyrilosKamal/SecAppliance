@@ -403,7 +403,7 @@ def _client_context(version=None):
     return context
 
 
-async def pinned_connect(host, port, context, addresses):
+async def pinned_connect(host, port, context, addresses, timeout=None):
     """Connect to a pre-validated address, preserving SNI (SEC-04).
 
     ``addresses`` is the scope-validated address set for ``host``; the
@@ -427,12 +427,19 @@ async def pinned_connect(host, port, context, addresses):
         server_hostname = None
     else:
         server_hostname = name
+    # Split the caller's budget across the validated set: a first
+    # address that hangs (not just refuses — e.g. a non-local 127.0.0.2
+    # on macOS/Windows) must not eat the whole timeout before the
+    # serving address is tried.
+    per_attempt = (timeout / len(addresses)) if timeout else None
     last_error = None
     for address in addresses:
         try:
-            return await asyncio.open_connection(
-                address, port, ssl=context,
-                server_hostname=server_hostname)
+            return await asyncio.wait_for(
+                asyncio.open_connection(
+                    address, port, ssl=context,
+                    server_hostname=server_hostname),
+                timeout=per_attempt)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -440,7 +447,7 @@ async def pinned_connect(host, port, context, addresses):
     raise last_error
 
 
-async def _default_connect(host, port, context, addresses=None):
+async def _default_connect(host, port, context, addresses=None, timeout=None):
     """Pinned connect; fail closed for an unvalidated hostname.
 
     An IP-literal target connects to that IP. A hostname without a
@@ -455,16 +462,16 @@ async def _default_connect(host, port, context, addresses=None):
             raise OSError(
                 f"refusing to resolve unvalidated hostname {host!r}: "
                 "no pinned addresses (SEC-04)")
-    return await pinned_connect(host, port, context, addresses)
+    return await pinned_connect(host, port, context, addresses, timeout=timeout)
 
 
-def _effective_connect(connect, addresses):
+def _effective_connect(connect, addresses, timeout=None):
     """The injected connect seam, or the pinned default (SEC-04)."""
     if connect is not None:
         return connect
 
     async def pinned(host, port, context):
-        return await _default_connect(host, port, context, addresses)
+        return await _default_connect(host, port, context, addresses, timeout=timeout)
 
     return pinned
 
@@ -476,7 +483,7 @@ async def probe_protocol(host, port, protocol, timeout, connect=None, limiter=No
         ``{"protocol", "state": "accepted"|"rejected"|"not_testable", "detail"}``
     """
     context = _client_context(PROTOCOLS[protocol])
-    connect = _effective_connect(connect, addresses)
+    connect = _effective_connect(connect, addresses, timeout)
     writer = None
     try:
         if limiter is not None:
@@ -596,7 +603,7 @@ async def scan_protocols(host, port, timeout, connect=None, limiter=None, addres
     The baseline handshake runs first: if it fails, the port is flaky or not
     TLS, and every protocol is ``not_testable`` rather than ``rejected``.
     """
-    connect = _effective_connect(connect, addresses)
+    connect = _effective_connect(connect, addresses, timeout)
 
     baseline_writer = None
     try:
@@ -715,7 +722,7 @@ async def probe_cipher_group(host, port, group, timeout, connect=None, limiter=N
             "group": group, "state": "not_testable", "cipher": None,
             "detail": f"this machine's OpenSSL cannot offer {group} ciphers",
         }
-    connect = _effective_connect(connect, addresses)
+    connect = _effective_connect(connect, addresses, timeout)
     writer = None
     try:
         context = _group_context(group)
