@@ -20,8 +20,10 @@ from core.network_scanner import (
     DISCOVERY_PORTS,
     NetworkScanner,
     is_multi_host,
-    resolve_hostname_addresses,
+    resolve_hostname_addresses_async,
 )
+from utils.fs_permissions import ensure_private_dir
+from utils.net_utils import dns_failure_reason
 from utils.scope import (
     build_scope,
     count_hosts,
@@ -95,6 +97,10 @@ def get_app_data_dir() -> Path:
             probe.unlink()
         except OSError as exc:
             raise DataDirError(target, str(exc)) from exc
+        # DATA-01: an existing directory may predate the 0700 creation
+        # mode (mkdir's mode is ignored when it already exists), so
+        # validate/tighten it; failure warns, never aborts.
+        ensure_private_dir(target)
         if not _data_dir_logged:
             logger.info(f"Using data directory from SECAPPLIANCE_DATA_DIR: {target}")
             _data_dir_logged = True
@@ -119,6 +125,7 @@ def get_app_data_dir() -> Path:
             probe = candidate / ".write_check"
             probe.write_text("", encoding="utf-8")
             probe.unlink()
+            ensure_private_dir(candidate)
         except OSError as exc:
             logger.warning(f"Data directory {candidate} is not usable ({exc}); trying the next fallback")
             continue
@@ -265,25 +272,53 @@ def resolve_online_enabled(*, online: bool, offline: bool) -> bool:
 MAX_WORKLOAD_ATTEMPTS = 10_000_000
 
 
-def estimate_workload(hosts: int, ports: int, web_ports: int,
-                      discovery_ports: int, rate: float) -> dict:
-    """Preflight workload estimate (PERF-02), pure arithmetic.
+#: Approx TLS handshakes per TLS web port: 1 certificate handshake +
+#: 4 protocol probes (TLS 1.0-1.3) + 6 weak-cipher-group probes.
+TLS_ATTEMPTS_PER_WEB_PORT = 11
+#: Redirect hops followed per web fetch (WebScanner.MAX_REDIRECTS).
+MAX_REDIRECT_HOPS = 5
 
-    Upper bound: every host x every scan port, plus discovery probes
-    and web assessments. ``min_seconds_at_rate`` is the floor imposed
-    by ``--rate`` (None when unlimited; concurrency/timeouts still
-    bound the real duration).
+
+def estimate_workload(hosts: int, ports: int, web_ports: int,
+                      discovery_ports: int, rate: float, *,
+                      credentialed: bool = False,
+                      online: bool = False) -> dict:
+    """Preflight workload estimate (PERF-01/02), pure arithmetic.
+
+    An approximation, not an upper bound: it counts every request
+    class the scan can make — port attempts, discovery probes, web
+    fetches, redirect hops (up to 5 per fetch), TLS fan-out (approx
+    11 handshakes per web port that speaks TLS: certificate + 4
+    protocol + 6 cipher-group probes), credentialed collection (one
+    connection per host) and online enrichment (approx one CIRCL
+    lookup per host banner set + one per web Server header, plus the
+    KEV and EPSS fetches). Real counts vary with what answers:
+    closed ports skip web/TLS work, cached banners skip enrichment,
+    and SSH/WinRM collection may exchange more than one connection.
+    ``min_seconds_at_rate`` is the floor imposed by ``--rate`` (None
+    when unlimited; concurrency/timeouts still bound the duration).
     """
     port_attempts = hosts * ports
     discovery_attempts = hosts * discovery_ports
     web_attempts = hosts * web_ports
-    total = port_attempts + discovery_attempts + web_attempts
+    redirect_attempts = hosts * web_ports * MAX_REDIRECT_HOPS
+    tls_attempts = hosts * web_ports * TLS_ATTEMPTS_PER_WEB_PORT
+    credentialed_attempts = hosts if credentialed else 0
+    enrichment_attempts = (
+        hosts * (web_ports + 1) + 2 if online else 0)
+    total = (port_attempts + discovery_attempts + web_attempts
+             + redirect_attempts + tls_attempts + credentialed_attempts
+             + enrichment_attempts)
     return {
         "hosts": hosts,
         "ports": ports,
         "port_attempts": port_attempts,
         "discovery_attempts": discovery_attempts,
         "web_attempts": web_attempts,
+        "redirect_attempts": redirect_attempts,
+        "tls_attempts": tls_attempts,
+        "credentialed_attempts": credentialed_attempts,
+        "enrichment_attempts": enrichment_attempts,
         "total_attempts": total,
         "min_seconds_at_rate": (total / rate) if rate and rate > 0 else None,
     }
@@ -307,11 +342,76 @@ async def _record_coverage(db, scan_id, *scanners):
 
 async def _store_limitations(db, scan_id, web_scanner, extra_notes=()) -> None:
     """Persist the checks the web scan could not run (never raises)."""
-    notes = sorted(set(getattr(web_scanner, "limitations", None) or []) | set(extra_notes))
+    notes = sorted(
+        set(getattr(web_scanner, "limitations", None) or [])
+        | set(extra_notes))
     try:
         await db.record_scan_notes(scan_id, notes)
     except Exception as exc:  # reporting aid only; must not mask the scan result
         logger.warning(f"Could not record scan limitations: {exc}")
+
+
+async def _persist_cancelled(db, scan_id, network_scanner, web_scanner,
+                             target: str, offline: bool) -> None:
+    """Record a cancelled scan as far as it is known (never raises).
+
+    Coverage and limitations gathered so far are persisted, the
+    pinned resolved addresses and per-source enrichment status are
+    recorded when known, and the status becomes ``cancelled`` —
+    never left ``running`` and never upgraded to ``completed``. No
+    report is generated after cancellation, so nothing implies the
+    scan finished. Each write is shielded so a second Ctrl-C during
+    cleanup cannot truncate the record halfway.
+    """
+    if scan_id is None:
+        return
+    scanners = [s for s in (network_scanner, web_scanner) if s is not None]
+    try:
+        await asyncio.shield(
+            _record_coverage(db, scan_id, network_scanner, web_scanner))
+    except Exception as exc:
+        logger.warning(f"Could not record cancelled coverage: {exc}")
+    notes = set()
+    for scanner in scanners:
+        notes.update(getattr(scanner, "limitations", None) or [])
+    notes.add(
+        "Scan cancelled by the operator before completion; results "
+        "are incomplete and no report was generated for this scan.")
+    if offline:
+        notes.add(
+            "Online CVE/KEV/EPSS sources were not queried "
+            "(offline default); pass --online to enable them. "
+            "Absence of online findings is not a clean result.")
+    try:
+        await asyncio.shield(
+            _store_limitations(db, scan_id, web_scanner,
+                               extra_notes=tuple(notes)))
+    except Exception as exc:
+        logger.warning(f"Could not record cancelled limitations: {exc}")
+    resolved = getattr(network_scanner, "resolved_hostnames", {}) or {}
+    if target in resolved and resolved[target]:
+        try:
+            await asyncio.shield(db.update_scan_scope(
+                scan_id, {"resolved_addresses": list(resolved[target])}))
+        except Exception as exc:
+            logger.warning(f"Could not record resolved addresses: {exc}")
+    for scanner in scanners:
+        stats = getattr(scanner, "lookup_stats", None) or {}
+        status = dict(stats.get("source_status") or {})
+        if offline:
+            status = {"circl": "disabled", "kev": "disabled",
+                      "epss": "disabled"}
+        if status:
+            try:
+                await asyncio.shield(
+                    db.record_enrichment_status(scan_id, status))
+            except Exception as exc:
+                logger.warning(
+                    f"Could not record enrichment status: {exc}")
+    try:
+        await asyncio.shield(db.update_scan_status(scan_id, "cancelled"))
+    except Exception as exc:
+        logger.warning(f"Could not mark scan {scan_id} cancelled: {exc}")
 
 
 @app.command()
@@ -386,13 +486,16 @@ def scan(
         False, "--i-have-authorization", help="Attest that you are authorised to scan this target. This is recorded in the report as an attestation; it is not a technical block."
     ),
     rate: float = typer.Option(
-        0.0, "--rate", help="Maximum new outbound connection attempts per second across the whole run. Counts connection attempts, not packets."
+        0.0, "--rate", help="Maximum new outbound connection attempts per second across the whole run, including online enrichment requests (CIRCL/KEV/EPSS) and credentialed collection. Counts connection attempts, not packets."
     ),
     operator: Optional[str] = typer.Option(
         None, "--operator", help="Name recorded in the report as the person who ran the scan. Defaults to the OS user."
     ),
     output_format: str = typer.Option(
         "html", "--format", help="Report format: html, json, sarif or all."
+    ),
+    dns_timeout: float = typer.Option(
+        2.0, "--dns-timeout", help="Seconds to wait for one DNS lookup, forward (hostname pinning, redirect scope checks, CLI pre-resolution) or reverse. Must be greater than 0."
     ),
     fail_on: Optional[str] = typer.Option(
         None, "--fail-on", help="Exit with code 2 after writing reports if any finding is at or above this severity: critical, high, medium or low. Includes high-confidence online CVE matches; low-confidence product-only matches never gate."
@@ -452,6 +555,10 @@ def scan(
     # before any filesystem access.
     if discovery_timeout <= 0:
         console.print("[red]Error: --discovery-timeout must be greater than 0.[/red]")
+        raise typer.Exit(code=1)
+
+    if dns_timeout <= 0:
+        console.print("[red]Error: --dns-timeout must be greater than 0.[/red]")
         raise typer.Exit(code=1)
 
     # Scope validation, in order, all before any filesystem access or prompt.
@@ -520,13 +627,23 @@ def scan(
     if (exclude_networks or max_hosts > 0 or username) \
             and not _is_ip_or_cidr(target):
         try:
-            resolved = resolve_hostname_addresses(target)
-        except OSError as exc:
+            # NET-01: bounded and non-blocking (wait_for + daemon
+            # thread); a hung resolver cannot stall startup.
+            resolved = asyncio.run(
+                resolve_hostname_addresses_async(target, timeout=dns_timeout))
+        except (TimeoutError, OSError) as exc:
             console.print(
                 f"[red]Error: could not resolve target '{target}' to apply "
-                f"scope controls: {exc}[/red]"
+                f"scope controls: "
+                f"{dns_failure_reason(exc, timeout=dns_timeout)}[/red]"
             )
             raise typer.Exit(code=1) from None
+        if not resolved:
+            console.print(
+                f"[red]Error: target '{target}' resolved to no address "
+                "records; nothing to scan.[/red]"
+            )
+            raise typer.Exit(code=1)
         allowed, dropped_addresses = filter_excluded_addresses(
             resolved, exclude_networks)
         if not allowed:
@@ -564,9 +681,14 @@ def scan(
     # PERF-02: preflight workload estimate, printed always, before any
     # filesystem access or prompt. Host counting is range arithmetic
     # (capped), never enumeration; an unresolved hostname counts as 1.
-    per_host_attempts = len(ports_list) + len(web_ports_list) + (
+    discovery_count = (
         len(effective_discovery_ports)
         if not no_discovery and is_multi_host(target) else 0)
+    per_host_attempts = estimate_workload(
+        hosts=1, ports=len(ports_list), web_ports=len(web_ports_list),
+        discovery_ports=discovery_count, rate=0,
+        credentialed=bool(username), online=online_enabled,
+    )["total_attempts"]
     host_cap = MAX_WORKLOAD_ATTEMPTS // max(1, per_host_attempts) + 1
     if resolved_targets is not None:
         estimated_hosts = len(resolved_addresses)
@@ -576,26 +698,32 @@ def scan(
         hosts=estimated_hosts,
         ports=len(ports_list),
         web_ports=len(web_ports_list),
-        discovery_ports=(len(effective_discovery_ports)
-                         if not no_discovery and is_multi_host(target)
-                         else 0),
+        discovery_ports=discovery_count,
         rate=rate,
+        credentialed=bool(username),
+        online=online_enabled,
     )
     rate_note = (
         f"; at --rate {rate:g}/s that is at least "
         f"{estimate['min_seconds_at_rate']:,.0f}s"
         if estimate["min_seconds_at_rate"] is not None else "")
     console.print(
-        f"[cyan]Workload estimate: {estimate['hosts']:,} host(s) x "
+        f"[cyan]Workload estimate (approximate, not an upper bound): "
+        f"{estimate['hosts']:,} host(s) x "
         f"{estimate['ports']:,} port(s) = "
         f"{estimate['port_attempts']:,} port attempts"
         f" (+{estimate['discovery_attempts']:,} discovery, "
-        f"+{estimate['web_attempts']:,} web; "
+        f"+{estimate['web_attempts']:,} web, "
+        f"+{estimate['redirect_attempts']:,} redirect hops, "
+        f"+{estimate['tls_attempts']:,} TLS probes, "
+        f"+{estimate['credentialed_attempts']:,} credentialed, "
+        f"+{estimate['enrichment_attempts']:,} enrichment; "
         f"{estimate['total_attempts']:,} total){rate_note}.[/cyan]"
     )
     if estimate["total_attempts"] > MAX_WORKLOAD_ATTEMPTS and not force:
         console.print(
-            f"[red]Error: estimated workload exceeds "
+            f"[red]Error: estimated workload (approximate, including "
+            f"TLS/redirect/credentialed/enrichment attempts) exceeds "
             f"{MAX_WORKLOAD_ATTEMPTS:,} connection attempts. Narrow the "
             "target/ports, or pass --force to run it anyway.[/red]"
         )
@@ -627,8 +755,11 @@ def scan(
         if not resolved_password:
             try:
                 resolved_password = typer.prompt(f"Password for {username}@{target}", hide_input=True)
-            # click.Abort (older typer) or typer.Abort (current) means EOF/Ctrl-C.
-            except (EOFError, KeyboardInterrupt, click.Abort, typer.Abort):
+            except KeyboardInterrupt:
+                console.print("\n[yellow]Cancelled by user; no scan was started.[/yellow]")
+                raise typer.Exit(code=130) from None
+            # click.Abort (older typer) or typer.Abort (current) means EOF.
+            except (EOFError, click.Abort, typer.Abort):
                 console.print("[red]Error: No password provided. Set SECAPPLIANCE_PASSWORD or enter one at the prompt.[/red]")
                 raise typer.Exit(code=1) from None
         if not resolved_password:
@@ -670,6 +801,9 @@ def scan(
         authorized=i_have_authorization,
         web_ports=web_ports_list,
         ports_count=len(ports_list),
+        ports=ports_list,
+        force=force,
+        dns_timeout=dns_timeout,
         allow_insecure_winrm_http=allow_insecure_winrm_http,
         accept_invalid_certs=accept_invalid_certs,
         accept_unknown_hosts=accept_unknown_hosts,
@@ -688,6 +822,8 @@ def scan(
         await db.initialize_tables()
 
         scan_id = None
+        network_scanner = None
+        web_scanner = None
         try:
             # Create scan record
             scan_id = await db.create_scan(
@@ -716,6 +852,7 @@ def scan(
                 discovery_ports=tuple(effective_discovery_ports),
                 web_ports=web_ports_list,
                 discovery_timeout=discovery_timeout,
+                dns_timeout=dns_timeout,
                 creds_all_hosts=creds_all_hosts,
                 exclude=exclude_networks,
                 rate_limiter=rate_limiter,
@@ -727,6 +864,19 @@ def scan(
                     f"contacted: {', '.join(dropped_addresses)}."
                 )
             await network_scanner.scan_targets([target], scan_id, ports_list, credentials)
+
+            # SCOPE-01: always record the pinned addresses for a
+            # hostname target, from the scanner's own resolution —
+            # not only when the CLI pre-resolved for scope controls.
+            pinned = getattr(
+                network_scanner, "resolved_hostnames", {}) or {}
+            if target in pinned and pinned[target]:
+                try:
+                    await db.update_scan_scope(scan_id, {
+                        "resolved_addresses": list(pinned[target])})
+                except Exception as exc:
+                    logger.warning(
+                        f"Could not record resolved addresses: {exc}")
 
             # Web scan. Redirects may only stay inside the authorized scope
             # (SEC-01): the original target plus any pinned addresses.
@@ -740,7 +890,7 @@ def scan(
             async with WebScanner(
                 db, accept_invalid_certs=accept_invalid_certs, offline=offline,
                 rate_limiter=rate_limiter, exclude=exclude_networks,
-                authorized_targets=authorized,
+                authorized_targets=authorized, dns_timeout=dns_timeout,
             ) as web_scanner:
                 try:
                     await web_scanner.scan_targets(
@@ -783,6 +933,13 @@ def scan(
                 console.print(f"[green]{fmt.upper()} report generated: {report_path}[/green]")
             return result.get("gate_findings", result["findings"])
 
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            # Cancellation is not a failure and never a completion:
+            # persist what is known, mark cancelled, generate no
+            # report, and let the outer handler exit 130.
+            await _persist_cancelled(
+                db, scan_id, network_scanner, web_scanner, target, offline)
+            raise
         except Exception as e:
             logger.exception("Scan failed")
             if scan_id is not None:
@@ -795,9 +952,12 @@ def scan(
     # Run the async function
     try:
         findings = asyncio.run(run_scan())
-    except KeyboardInterrupt:
-        console.print("\n[yellow]Scan cancelled by user.[/yellow]")
-        sys.exit(0)
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        console.print(
+            "\n[yellow]Scan cancelled by user. The scan is recorded "
+            "as cancelled with the coverage gathered so far; no "
+            "report was generated.[/yellow]")
+        sys.exit(130)
 
     # --fail-on: reports are already written; exit 2 (distinct from the
     # exit-1 usage/scan errors) when a finding meets the threshold, so CI

@@ -8,6 +8,47 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
 ## [Unreleased]
 
 ### Fixed
+- **Audit-2 Phase G — reliability** (external audit, verified in code):
+  - Cancellation: Ctrl-C / `KeyboardInterrupt` / `CancelledError`
+    during a scan now persists status `cancelled` (never left
+    `running`, never `completed`/`failed`) with the coverage and
+    limitations gathered so far, generates no report, prints a clear
+    message and exits **130** (previously exit 0, and a cancelled
+    coroutine could be recorded as `failed`).
+  - NET-01: forward DNS is bounded everywhere by the new
+    `--dns-timeout` (default 2.0s, shared with reverse DNS) via
+    `asyncio.wait_for` — hostname pinning, web redirect/initial-target
+    scope checks and CLI pre-resolution (now non-blocking). Timeout,
+    NXDOMAIN (name does not exist), no address records and resolver
+    failure are worded distinctly in limitations and CLI errors.
+  - DATA-01: an existing data directory is validated and tightened
+    to `0700` on POSIX (best-effort, warning when it cannot be);
+    the database, migration backups, log, enrichment caches and
+    reports are `0600` where feasible. Windows is a graceful no-op.
+  - SCOPE-01: the scope record stores the full network port list
+    (additive `ports`, `ports_count` kept), the `force` flag and
+    `dns_timeout`, and `resolved_addresses` is always recorded for
+    hostname targets from the scanner's pinned answer, not only
+    when the CLI pre-resolved.
+  - Atomic report writes: HTML/JSON/SARIF (and enrichment caches)
+    are written to a temporary file in the same directory and moved
+    into place with `os.replace`; a mid-write failure leaves no
+    truncated final file.
+  - ENRICH-01: concurrent CIRCL/KEV/EPSS cache misses are
+    single-flighted (one external request per banner/CVE set), and
+    per-source status (`circl`/`kev`/`epss`: ok/unavailable/disabled,
+    schema migration 7) is recorded and shown in the HTML report,
+    JSON `enrichment_status`, SARIF properties and limitations.
+  - RISK-01: the gauge is presented as **Risk Index (heuristic)**
+    with the formula and weights published in the README and the
+    report; JSON keeps `risk_score` and adds the `risk_index` alias.
+  - PERF-01: the workload estimate is honest — labelled approximate,
+    not an upper bound — and includes TLS fan-out (approx. 11
+    handshakes per TLS web port), redirect hops (up to 5 per fetch),
+    credentialed collection and online enrichment request classes.
+    The 10,000,000-attempt `--force` gate therefore trips earlier
+    than the old hosts × ports math for web/TLS-heavy scans.
+    `--rate` now also paces CIRCL/KEV/EPSS enrichment requests.
 - **Audit-2 Phase F — detection correctness** (external audit, verified
   in code):
   - CVE-01: hyphen/tilde pre-releases are preserved
