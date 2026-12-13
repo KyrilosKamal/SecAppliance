@@ -1662,3 +1662,85 @@ monkeypatches now accept the `appauthor` keyword
   file migrated into the single directory, old directory untouched,
   DB/log created in the single directory, HTML/JSON/SARIF written,
   `--fail-on low` exits 2.
+
+## Audit-3 Phase I — TLS pinning + final-endpoint assessment (branch `fix/audit3-phase-i-tls-pin`)
+
+Tests first: `tests/test_audit_phase_i.py` (13 tests) plus
+`tests/test_integration_phase_i.py` (1 end-to-end CLI test). 11 of the
+13 failed before the fix for the right reasons (TLS probes connecting
+to the hostname / system DNS, no final-endpoint assessment); the 2
+that passed are characterization guards (own-iteration dedup,
+https -> http downgrade). No live network: loopback servers on port 0,
+scripted resolvers, certificates generated in the pytest workdir.
+Audit-3 IDs SEC-04/WEB-04 are unrelated to the earlier SEC-04/WEB-04
+notes above. One old-behaviour test updated, none weakened:
+`test_hostname_mismatch_with_patched_connect` now routes its
+unresolvable name through the scanner's resolver seam (the validated
+pin) instead of patching `asyncio.open_connection`; assertions
+unchanged.
+
+- **SEC-04 (P1)** (`core/web_scanner.py`, `core/tls_scanner.py`):
+  problem — HTTP/redirect fetches were pinned to scope-validated
+  addresses (SEC-01), but every TLS connection (`check_ssl`
+  certificate inspection and verified handshake, protocol/cipher
+  probes via `tls_scanner._default_connect`, and the
+  `_is_tls_port` probe) connected to the hostname, so system DNS
+  answered again at connect time and a changed answer could take
+  the scanner to an excluded/unvalidated address (TOCTOU), also
+  losing SNI on the certificate/verified connections. Fix — the
+  validated address set is preserved per endpoint
+  (`_validated_endpoints`, keyed by host+port) from HTTP/redirect
+  validation for the initial target and the final redirect endpoint,
+  and all TLS probes connect through `tls_scanner.pinned_connect`
+  to those addresses (tried in order) with the hostname preserved as
+  `server_hostname` for SNI + certificate verification; IP-literal
+  targets connect to that IP (named as server_hostname only for the
+  verified handshake, so an IP SAN can match, no IP SNI otherwise).
+  A TLS probe with no preserved set validates once through the same
+  exclusion-checked resolution as the header fetch and preserves the
+  result; if that fails (excluded/unresolvable) it fails closed —
+  a not-tested limitation, no connection, never a system-DNS
+  fallback. `tls_scanner` probe functions take an explicit
+  `addresses=` set and fail closed for a hostname without one
+  (IP literals connect to themselves); the injected `connect` test
+  seam is unchanged. Pins live for one `scan_targets` run.
+  Regression tests script the resolver to answer an allowed address
+  during HTTP/redirect validation and an excluded address later,
+  then assert every recorded TLS connection went to the validated
+  address with the hostname as SNI and the resolver was not
+  consulted again; fail-closed cases assert zero connection attempts.
+- **WEB-04 (P2)** (`core/web_scanner.py` `scan_host`): problem — the
+  `is_https` branch assessed only the original endpoint, so an
+  https -> https redirect's final TLS endpoint (expired cert, weak
+  protocol/ciphers) was never assessed, unlike the WEB-01
+  http -> https branch. Fix — TLS assessment follows the final URL
+  regardless of the original scheme. Decision: both endpoints are
+  assessed when the original speaks TLS (it is an authorized
+  endpoint in its own right); a differing final endpoint inside the
+  authorized scope/web ports is assessed additionally, findings
+  attributed to the final host/port with the original URL preserved
+  as context in the description and in `url`/`final_url`/
+  `original_url` fields, mirroring header findings. Scope now also
+  accepts a final hostname whose preserved validated addresses all
+  lie in the authorized networks (the test the redirect decision
+  already applied). The own-iteration rule is mirrored (same host on
+  another candidate port is assessed in its own iteration, not
+  probed twice; findings dedupe per endpoint regardless), and a
+  final endpoint outside the scope/web ports records the same
+  not-tested limitation as WEB-01. A stale final URL from an earlier
+  iteration is dropped before each header check. Verified with a
+  real https A -> https B loopback pair (B expired: finding
+  attributed to B with A as context, A still assessed once) plus
+  fake-fetch cases for other-host, out-of-ports limitation,
+  own-iteration and downgrade behaviour.
+- Integration (`tests/test_integration_phase_i.py`): real CLI over
+  loopback, HTTPS origin redirecting https -> https to a second
+  HTTPS port with an expired certificate; both ports are web ports,
+  so the final endpoint's expired finding appears exactly once,
+  attributed to the final port, in HTML/JSON/SARIF, and
+  `--fail-on low` exits 2.
+- Verification: full suite 961 passed (947 + 14 new; the known local
+  setgid mode-0700 case passed locally this run), ruff clean, bare
+  mypy clean, real CLI loopback smoke (`127.0.0.1 -p 9 -w 9
+  --format all`, temp data dir) exit 0, status `completed`,
+  HTML/JSON/SARIF written.
