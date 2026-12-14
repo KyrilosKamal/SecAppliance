@@ -153,8 +153,10 @@ def test_new03_unparseable_certificate_is_not_tested(monkeypatch):
 def test_new03_inspect_certificate_reports_success(monkeypatch):
     scanner = ws.WebScanner(None, offline=True)
     findings = []
+    # NEW-05: explicit state instead of a bare False.
     assert scanner._inspect_certificate(
-        findings, "app.example.test", 443, b"garbage") is False
+        findings, "app.example.test", 443, b"garbage") == \
+        "certificate_unparseable"
     assert findings == []
 
 
