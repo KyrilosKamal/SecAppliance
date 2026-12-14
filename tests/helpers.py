@@ -4,6 +4,7 @@ Nothing here touches the network: HTTP sessions, WinRM and SSH clients are all
 replaced with in-memory fakes so the suite is deterministic and offline.
 """
 import asyncio
+import socket
 
 from core.database import DatabaseManager
 
@@ -130,3 +131,12 @@ def cve_record(cve_id="CVE-2020-0001", versions=("1.6.2",), score=8.8,
             }
         },
     }
+
+def ipv6_loopback_available() -> bool:
+    """Row 41: True when ::1 can be bound (skipif guard for tests)."""
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as sock:
+            sock.bind(("::1", 0))
+        return True
+    except OSError:
+        return False

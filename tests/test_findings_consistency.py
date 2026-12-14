@@ -26,7 +26,7 @@ SIGNATURES = json.loads(
         ("info", "INFO"),
         (None, "INFO"),
         ("", "INFO"),
-        ("weird", "INFO"),
+        ("weird", "LOW"),  # row 20: unknown fails safe
     ],
 )
 def test_normalize_severity(value, expected):
