@@ -1,4 +1,6 @@
 """Rows 29/37/6 decisions (v3.4.1). Offline, Windows-safe."""
+import re
+
 from typer.testing import CliRunner
 
 import main
@@ -16,10 +18,17 @@ def test_row29_cgnat_not_internal():
 
 def test_row37_concurrency_flag_in_help_and_validation():
     runner = CliRunner()
-    result = runner.invoke(main.app, ["scan", "--help"])
+    # Wide + no-color so Rich doesn't wrap/split option names (CI varies);
+    # strip ANSI/box chars too, so the assertion holds either way.
+    result = runner.invoke(
+        main.app, ["scan", "--help"],
+        env={"COLUMNS": "200", "NO_COLOR": "1", "TERM": "dumb"},
+    )
     assert result.exit_code == 0
-    assert "--concurrency" in result.output
-    assert "--rate" in result.output
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    plain = re.sub(r"[\s│╭╮╰╯─]+", "", plain)
+    assert "--concurrency" in plain
+    assert "--rate" in plain
     bad = runner.invoke(main.app, ["scan", "-t", "127.0.0.1", "--concurrency", "0"])
     assert bad.exit_code != 0
 
