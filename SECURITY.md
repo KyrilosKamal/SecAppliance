@@ -12,8 +12,8 @@ tag before reporting.
 
 | Version | Supported |
 | :--- | :--- |
-| 3.3.x | Yes |
-| < 3.3 | No |
+| 3.4.x | Yes |
+| < 3.4 | No |
 
 ## Reporting a vulnerability
 
@@ -130,3 +130,22 @@ Scan only systems you own or have written permission to test. The
 `--i-have-authorization` flag is an attestation that is recorded with the scan;
 it does not grant or enforce any permission. Targets outside internal ranges
 require the flag.
+
+## TLS probes, data at rest, and logs
+
+Certificate-inspection and protocol/cipher probes connect with
+verification disabled so they can observe what a target presents;
+trust decisions (issuer/hostname) use a separate verifying
+handshake. The wire presentation a probe sees is therefore not
+authenticated by that probe itself — an active man-in-the-middle
+could present a different certificate to the probe than to real
+clients, and findings describe the presented wire presentation.
+
+Scan data is **not encrypted at rest**: the database, reports and
+logs rely on owner-only POSIX permissions (0700/0600) and your
+disk encryption. Anyone who can read the data directory can read
+the inventory of the scanned network.
+
+Treat `--verbose` logs as sensitive: debug logs contain target
+addresses, banners and finding details. Log files are created
+owner-only on POSIX, but sharing a verbose log shares target data.

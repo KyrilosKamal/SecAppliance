@@ -7,6 +7,38 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
 
 ## [Unreleased]
 
+## [3.4.0] - 2026-12-14
+
+Minor release (multi-model audit, Phases C+D): collector/local-data
+hardening and online/reporting fixes from four independent audits
+of v3.3.4 (A+B shipped as v3.3.5). Default scans still make zero
+external calls.
+
+### Fixed
+- **Bounded SSH/WinRM collection (row 8).** Concurrent stream
+  drain (no deadlock), 4 MB cap with truncation as a stated parse
+  limitation, total deadline, exit-status failure never success.
+- **Data-dir ownership (row 7).** Symlinked/other-owned data dirs
+  rejected (env) or skipped (candidates); temp fallback is unique
+  `mkdtemp`, never the predictable shared path.
+- **Perms races (row 30).** Log/DB created 0600, dirs 0700, legacy
+  migration doesn't follow symlinks, shared output dir warns.
+- **Warnings (rows 24, 25, 31).** WinRM invalid-certs, env key
+  passphrase, and broad `--ssh-key` permissions all warn.
+- **platformdirs (row 28)** non-import errors log distinctly;
+  **row 17** pinned_connect owns timeout; **row 19** enrichment
+  session timeout; **row 20** unknown severity -> LOW.
+- **Online amplification (row 5).** Known-product allowlist only
+  (`HTTP/1.1` never queried), 50 distinct-lookup cap per scan,
+  empty results count, cap hit is a stated limitation.
+- **SARIF (row 40)** partialFingerprints + bracketed IPv6 URIs;
+  README code-scanning claim softened until upload-tested.
+- **WAL (row 14)** with standalone verified migration backups and
+  owner-only sidecars; **CI actions SHA-pinned (row 23)**;
+  live CI badge + IPv6 skip helper (row 41); SECURITY.md
+  wire-presentation / at-rest / verbose-log sentences
+  (rows 43, 47, 48).
+
 ## [3.3.5] - 2026-12-14
 
 Patch release (multi-model audit, Phases A+B): hostile-input and
