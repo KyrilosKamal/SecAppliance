@@ -176,7 +176,8 @@ def test_row4_refused_is_closed_without_failure(monkeypatch):
 
 
 def test_row4_concurrency_clamped_to_fd_limit(monkeypatch):
-    import resource
+    # resource is Unix-only; FD-limit clamping is covered on Linux/macOS.
+    resource = pytest.importorskip("resource")
     monkeypatch.setattr(
         resource, "getrlimit", lambda _what: (128, 1024))
     scanner = _scanner(max_concurrent=200)
