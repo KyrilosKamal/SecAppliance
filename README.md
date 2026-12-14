@@ -11,7 +11,7 @@
 
 [![Python Version](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-1037%20passing-brightgreen)](#development-and-testing)
+[![Tests](https://img.shields.io/badge/tests-1075%20passing-brightgreen)](#development-and-testing)
 
 SecAppliance is an asynchronous network security scanner designed for authorized vulnerability assessments.
 
@@ -142,15 +142,15 @@ SecAppliance is not on PyPI yet, so install it straight from GitHub.
 the `secappliance` command on your PATH:
 
 ```bash
-pipx install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.3.4
-secappliance --version   # SecAppliance 3.3.4
+pipx install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.3.5
+secappliance --version   # SecAppliance 3.3.5
 ```
 
 Or, inside a virtual environment you manage yourself:
 
 ```bash
-pip install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.3.4
-secappliance --version   # SecAppliance 3.3.4
+pip install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.3.5
+secappliance --version   # SecAppliance 3.3.5
 ```
 
 ### Option B: clone and run from source (for development)
@@ -596,7 +596,7 @@ SecAppliance/
 ├── utils/                       # Logger, network utilities, scope,
 │                                # rate limiting
 │
-├── tests/                       # Offline pytest suite (1037 tests)
+├── tests/                       # Offline pytest suite (1075 tests)
 │
 ├── docs/
 │   ├── REVIEW_FIXES.md          # Engineering log
@@ -632,7 +632,7 @@ pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest -q
 ```
 
-The test suite contains 1037 tests and runs offline without requiring a live network.
+The test suite contains 1075 tests and runs offline without requiring a live network.
 
 ### Smoke Tests
 
@@ -665,16 +665,17 @@ For development guidelines and verification details, see:
 
 See [CHANGELOG.md](CHANGELOG.md) for the complete release history.
 
-**Latest documented release: 3.3.4**
+**Latest documented release: 3.3.5**
 
-Version 3.3.4 is a patch release (audit 9) fixing host counting
-and TLS failure reporting: IPv4-mapped targets are counted with
-the exact IPv6 host interval the scanner expands, so
-`--max-hosts` boundaries are exact (NEW-04), and TLS certificate
-inspection reports explicit failure states — connection failed,
-certificate missing, unparseable, analysis failed — instead of
-conflating them as could-not-connect (NEW-05).
-See [docs/release-notes-v3.3.4.md](docs/release-notes-v3.3.4.md).
+Version 3.3.5 is a patch release (multi-model audit, Phases A+B)
+fixing hostile-input handling and silent false-clean results:
+NAT64/IPv4-compatible addresses no longer bypass `--exclude`,
+hostname answers landing on special-use space (loopback,
+link-local/metadata, multicast) are dropped, resource-exhaustion
+port errors are retried and reported as not-tested instead of
+"closed", and TLS probe timeouts, trust-handshake failures and
+HTTPS downgrade redirects are stated explicitly.
+See [docs/release-notes-v3.3.5.md](docs/release-notes-v3.3.5.md).
 
 Version 3.3.2 is a patch release (audit 7) fixing scope and
 assessment correctness: redirect DNS-rebinding can no longer escape

@@ -7,6 +7,40 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
 
 ## [Unreleased]
 
+## [3.3.5] - 2026-12-14
+
+Patch release (multi-model audit, Phases A+B): hostile-input and
+silent false-clean fixes verified from four independent audits of
+v3.3.4. No new features; default scans still make zero external
+calls.
+
+### Fixed
+- **NAT64/IPv4-compatible `--exclude` bypass (row 1).**
+  `64:ff9b::10.0.0.1`, `64:ff9b:1:a00:1::` and `::10.0.0.1` slipped
+  past `10.0.0.0/8`. All transition forms unwrap in normalization,
+  classification and counting, both directions; `::`/`::1` never
+  unwrap; Teredo and RFC 6052 network-specific prefixes remain
+  documented non-unwrapped.
+- **Special-use DNS guard (row 2).** Hostname answers landing on
+  loopback, link-local/metadata, multicast or unspecified space
+  are dropped and stated (localhost→loopback and RFC1918 stay
+  allowed; IP literals are the operator's explicit choice).
+- **Banner ReDoS / digit cap / alias boundary (rows 3, 26, 35).**
+  Banner parsing caps input at 256 chars; version digit runs over
+  18 are unparseable instead of raising; offline aliases require
+  a left word boundary (`xnginx` no longer matches).
+- **Log injection + Rich markup crash (rows 13, 27).** Log
+  formatters escape control characters centrally; interpolated
+  console values are markup-escaped.
+- **Port errors as "closed" (row 4).** Resource exhaustion
+  retries with backoff, then records not-tested/partial instead
+  of closed; concurrency clamps to the fd budget.
+- **TLS honesty (rows 10, 11, 12).** Probe timeouts state
+  not-tested and are not cached; trust-handshake failures state
+  trust not assessed; HTTPS→HTTP downgrades are a Medium finding
+  plus limitation.
+- **Port dedup + pre-resolved re-filter (rows 9, 16).**
+
 ## [3.3.4] - 2026-12-13
 
 Patch release (audit 9): exact mapped-target host counting and
