@@ -42,7 +42,46 @@ def use_color(stream, environ=None) -> bool:
         return False
 
 
-class ColoredFormatter(logging.Formatter):
+def sanitize_log_value(value) -> str:
+    """Escape control characters in untrusted text headed for a log.
+
+    Row 13: banners and remote stderr reached logs raw, so a hostile
+    service could clear the operator's terminal (ANSI), forge log
+    lines (CRLF), or hide text (OSC hyperlinks). Control characters
+    become visible ``\\xNN`` escapes; the text itself stays readable.
+    """
+    out = []
+    for char in str(value):
+        code = ord(char)
+        if char == "\t":
+            out.append(char)
+        elif code < 0x20 or 0x7F <= code <= 0x9F:
+            out.append(f"\\x{code:02x}")
+        else:
+            out.append(char)
+    return "".join(out)
+
+
+class SanitizingFormatter(logging.Formatter):
+    """Formatter that sanitizes the record message (row 13).
+
+    Central, so every call site (banner, remote stderr, exception
+    text) is covered without trusting each caller. The record is
+    restored afterwards so a second handler never double-escapes;
+    exception tracebacks keep their real newlines.
+    """
+
+    def format(self, record):
+        original_msg, original_args = record.msg, record.args
+        try:
+            record.msg = sanitize_log_value(record.getMessage())
+            record.args = ()
+            return super().format(record)
+        finally:
+            record.msg, record.args = original_msg, original_args
+
+
+class ColoredFormatter(SanitizingFormatter):
     """Formatter that colours log levels only for terminals.
 
     ANSI codes in a pipe or a file are noise, so the decision is taken per
@@ -134,7 +173,7 @@ def attach_file_handler(logger: logging.Logger, log_path: Path | str, level: int
     except Exception:
         pass
     file_handler.setLevel(logger.level if level is None else level)
-    file_handler.setFormatter(logging.Formatter(fmt=LOG_FORMAT, datefmt=LOG_DATE_FORMAT))
+    file_handler.setFormatter(SanitizingFormatter(fmt=LOG_FORMAT, datefmt=LOG_DATE_FORMAT))
     logger.addHandler(file_handler)
     return True
 
