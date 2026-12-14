@@ -2111,3 +2111,26 @@ clean, explicit states, CLI integration all-formats); audit-8
 inspect assertion updated to the explicit state. Verification:
 full suite, coverage, ruff/mypy, `--version`, loopback smoke
 recorded in the PR.
+
+## Multi-model audit Phase A+B + v3.3.5 (branch `fix/multi-audit-phase-ab-v3.3.5`)
+
+Scope = synthesis rows 1,3,26,35,13,27,46 (A) and 4,9,11,12,10,16,2
+(B) only; C/D and the NOT-do list untouched. Decisions: row 10
+limitation+finding (not refuse-downgrade, per synthesis); row 2
+narrow special-use guard (not allowlist redesign), localhost
+loopback + RFC1918 allowed, IP literal explicit; web scanner
+exempts operator-authorized hostnames (network scanner guard is
+the strict CLI gate, approved-set check still catches changed
+answers). Row 1: NAT64 WKP + local-use + compat unwrap via a
+transition-prefix table; Teredo/RFC6052 network-specific documented.
+Release prep: version 3.3.5, CHANGELOG `[3.3.5] - 2026-12-14`,
+README/website 1075, `docs/release-notes-v3.3.5.md`.
+Tests: `tests/test_multi_audit_phase_ab.py` (38: transition
+unwrap/count/internal/filter + property sweep, ReDoS cap, digit
+cap, alias boundary, log sanitize, Rich escape CLI, port dedup,
+EMFILE retry/record, refused-clean, fd clamp, pre-resolved
+re-filter, special-use drop/mixed/localhost/private, web guard,
+probe timeout/refused, trust limitation, downgrade finding,
+CLI integration all-formats + `--fail-on`).
+Verification: full suite + coverage, ruff/mypy/py_compile,
+`--version`, loopback smoke recorded in the PR.
