@@ -20,7 +20,9 @@ from utils.net_utils import (
     map_tcp_state,
     resolve_forward_addresses,
 )
-from utils.scope import filter_excluded_addresses, is_excluded
+from utils.scope import (
+    filter_excluded_addresses, filter_special_use_addresses, is_excluded,
+)
 from core.coverage import new_coverage, record_failure
 from core.database import DatabaseManager
 from core.online_cve import (
@@ -93,6 +95,39 @@ def is_multi_host(target: str) -> bool:
 _UNREACHABLE_ERRNOS = frozenset({
     errno.EHOSTUNREACH, errno.ENETUNREACH, errno.ENETDOWN, errno.ETIMEDOUT,
 })
+
+#: errnos meaning the *local* machine ran out of resources (row 4):
+#: the port was never tested, so reporting it closed is a false clean.
+_RESOURCE_ERRNOS = frozenset({
+    errno.EMFILE, errno.ENFILE, errno.ENOBUFS, errno.EADDRNOTAVAIL,
+    getattr(errno, "EAGAIN", errno.EWOULDBLOCK),
+})
+
+#: errnos that legitimately mean closed/filtered for this attempt.
+_CLOSED_ERRNOS = _UNREACHABLE_ERRNOS | frozenset({
+    errno.ECONNREFUSED, errno.ECONNRESET, errno.ECONNABORTED,
+    errno.EACCES, errno.EPERM, errno.EINVAL,
+})
+
+
+def _fd_clamped_concurrency(requested: int) -> int:
+    """Clamp connection concurrency to the fd budget (row 4).
+
+    200 concurrent connects against a 256 soft RLIMIT_NOFILE (macOS
+    default) leaves almost nothing for DNS, DB and report files, and
+    the overflow surfaced as EMFILE "closed" ports. Reserve 64 fds.
+    """
+    requested = max(1, int(requested))
+    try:
+        import resource
+        soft, _hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    except Exception:
+        return requested
+    if soft <= 0:
+        return requested
+    budget = soft - 64 if soft > 64 else max(1, soft // 2)
+    return max(1, min(requested, budget))
+
 
 #: Port -> service name. Merged superset of the two maps that used to exist
 #: (common_ports and well_known_services), with the same names.
@@ -277,10 +312,10 @@ class NetworkScanner:
                 the same answer is used for validation and scanning).
         """
         self.db = db_manager
-        self.max_concurrent = max_concurrent
+        self.max_concurrent = _fd_clamped_concurrency(max_concurrent)
         self.timeout = timeout
         self.verbose = verbose
-        self.semaphore = asyncio.Semaphore(max_concurrent)
+        self.semaphore = asyncio.Semaphore(self.max_concurrent)
         self.per_host_workers = max(1, per_host_workers)
         self.host_concurrency = max(1, host_concurrency)
         self.discovery = discovery
@@ -404,6 +439,13 @@ class NetworkScanner:
         except OSError as e:
             if e.errno in _UNREACHABLE_ERRNOS:
                 logger.debug(f"{format_target(ip, port)} unreachable ({e})")
+            elif e.errno in _RESOURCE_ERRNOS:
+                # Row 4: discovery could not test this port; the host
+                # must not read as dead-and-clean.
+                self._record_port_failure(
+                    ip, port,
+                    f"discovery probe hit local resource exhaustion "
+                    f"({e.strerror or e})")
             return False
         except asyncio.CancelledError:
             raise
@@ -506,6 +548,16 @@ class NetworkScanner:
         except Exception as e:
             logger.warning(f"Online CVE enrichment skipped for host {host_id}: {e}")
 
+    def _record_port_failure(self, ip: str, port: int, reason: str) -> None:
+        """Row 4: a port that could not be tested is partial coverage,
+        never a silent "closed"."""
+        record_failure(self.coverage, "port", format_target(ip, port),
+                       reason)
+        self.limitations.add(
+            f"Port {format_target(ip, port)} was not tested: {reason}; "
+            "it is not reported as closed. Results for this target "
+            "are incomplete.")
+
     async def scan_port(self, ip: str, port: int) -> Optional[Tuple[int, str, str, Dict[str, Any]]]:
         """
         Scan a single TCP port on a given IP address.
@@ -521,10 +573,26 @@ class NetworkScanner:
         async with self.semaphore:
             writer = None
             try:
-                # Attempt to open a TCP connection
-                reader, writer = await asyncio.wait_for(
-                    asyncio.open_connection(ip, port), timeout=self.timeout
-                )
+                # Attempt to open a TCP connection. Row 4: local
+                # resource exhaustion (EMFILE & friends) retries with
+                # backoff — the port was not tested, not closed.
+                reader = None
+                for attempt in range(3):
+                    try:
+                        reader, writer = await asyncio.wait_for(
+                            asyncio.open_connection(ip, port),
+                            timeout=self.timeout)
+                        break
+                    except OSError as exc:
+                        if exc.errno not in _RESOURCE_ERRNOS:
+                            raise
+                        if attempt == 2:
+                            self._record_port_failure(
+                                ip, port,
+                                f"local resource exhaustion "
+                                f"({exc.strerror or exc}) after retries")
+                            return None
+                        await asyncio.sleep(0.05 * (2 ** attempt))
 
                 # Try to grab a banner (read up to 1024 bytes)
                 banner = ""
@@ -564,13 +632,23 @@ class NetworkScanner:
 
                 return port, "tcp", banner or service_name, service_info
 
-            except (ConnectionRefusedError, TimeoutError, OSError):
-                # Port is closed or unreachable
-                return None
             except asyncio.CancelledError:
                 raise
+            except (ConnectionRefusedError, TimeoutError):
+                # Refused / no answer within the timeout: closed or
+                # filtered, the ordinary scan result.
+                return None
+            except OSError as e:
+                if e.errno in _CLOSED_ERRNOS:
+                    return None
+                # Row 4: anything else (resource exhaustion handled
+                # above, unexpected errnos) means not tested.
+                self._record_port_failure(
+                    ip, port, f"{type(e).__name__}: {e}")
+                return None
             except Exception as e:
-                logger.debug(f"Unexpected error scanning {format_target(ip, port)} - {e}")
+                self._record_port_failure(
+                    ip, port, f"{type(e).__name__}: {e}")
                 return None
             finally:
                 # FIND-07: always close, including when the banner
@@ -827,7 +905,9 @@ class NetworkScanner:
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:
-                    logger.debug(f"Error during port scan {format_target(ip, port)}: {e}")
+                    # Row 4: never a silent skip.
+                    self._record_port_failure(
+                        ip, port, f"{type(e).__name__}: {e}")
 
         workers = [
             asyncio.create_task(worker())
@@ -964,8 +1044,20 @@ class NetworkScanner:
                 pass
             hostname = target
             if hostname in self.resolved_hostnames:
-                allowed = list(self.resolved_hostnames[hostname])
-                dropped: List[str] = []
+                # Row 16: pre-resolved answers get the same exclusion
+                # + special-use filtering as fresh ones; the scanner
+                # never trusts a caller-supplied set blindly.
+                allowed, dropped = filter_excluded_addresses(
+                    list(self.resolved_hostnames[hostname]), self.exclude)
+                allowed, special = filter_special_use_addresses(
+                    allowed, hostname)
+                dropped = dropped + special
+                if not allowed:
+                    raise ValueError(
+                        f"Target '{hostname}' resolves only to excluded "
+                        f"or special-use address(es): "
+                        f"{', '.join(dropped)}.")
+                self.resolved_hostnames[hostname] = allowed
             else:
                 try:
                     resolved = await self._resolve_once(hostname)
@@ -987,10 +1079,18 @@ class NetworkScanner:
                         f"Could not resolve target {hostname}: {reason}")
                     continue
                 allowed, dropped = filter_excluded_addresses(resolved, self.exclude)
+                # Row 2: hostname answers landing on loopback /
+                # link-local (metadata) / multicast / unspecified
+                # are dropped, never silently contacted; private
+                # RFC1918 answers stay (internal assessments).
+                allowed, special = filter_special_use_addresses(
+                    allowed, hostname)
+                dropped = dropped + special
                 if resolved and not allowed:
                     raise ValueError(
                         f"Target '{hostname}' resolves only to excluded "
-                        f"address(es): {', '.join(resolved)}."
+                        f"or special-use address(es): "
+                        f"{', '.join(resolved)}."
                     )
                 if not resolved:
                     self.coverage["hosts"]["attempted"] += 1
@@ -1012,7 +1112,8 @@ class NetworkScanner:
             )
             if dropped:
                 note += (
-                    f" Excluded resolved address(es) were not contacted: "
+                    f" Excluded/special-use resolved address(es) were "
+                    f"not contacted: "
                     f"{', '.join(dropped)}."
                 )
             self.limitations.add(note)
