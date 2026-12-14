@@ -41,7 +41,7 @@ from core.report_generator import HTMLReportGenerator, gate_count_at_or_above
 from utils.logger import attach_file_handler, logger
 
 #: Single source of truth for the release version (also printed by --version).
-__version__ = "3.3.5"
+__version__ = "3.4.0"
 
 
 class AuthType(str, Enum):
@@ -140,10 +140,16 @@ def _migrate_legacy_data_dir(new_dir: Path, legacy_dir: Path) -> Path:
             destination = new_dir / source.relative_to(legacy_dir)
             if source.is_dir() and not source.is_symlink():
                 destination.mkdir(parents=True, exist_ok=True, mode=0o700)
+            elif source.is_symlink():
+                # Row 30: never follow legacy symlinks into the new
+                # data dir (could copy arbitrary readable files in).
+                logger.warning(
+                    f"Skipping symlinked legacy data file {source} "
+                    "during migration.")
             elif not destination.exists():
                 destination.parent.mkdir(
                     parents=True, exist_ok=True, mode=0o700)
-                shutil.copy2(source, destination)
+                shutil.copy2(source, destination, follow_symlinks=False)
                 copied += 1
     except OSError as exc:
         logger.warning(
@@ -159,6 +165,27 @@ def _migrate_legacy_data_dir(new_dir: Path, legacy_dir: Path) -> Path:
         "left in place untouched and can be removed manually."
     )
     return new_dir
+
+
+def _data_dir_rejection(path: Path) -> Optional[str]:
+    """Row 7: why ``path`` must not hold scan data, or None if usable.
+
+    POSIX only: a symlinked data directory or one owned by another
+    user (pre-created on a shared host) is rejected, so scan data is
+    never written into a location another local user controls.
+    """
+    if os.name == "nt":
+        return None
+    try:
+        if path.is_symlink():
+            return "it is a symbolic link"
+        st = path.stat()
+    except OSError:
+        return None  # creation/writability checks report the real error
+    getuid = getattr(os, "getuid", None)
+    if getuid is not None and st.st_uid != getuid():
+        return f"it is owned by uid {st.st_uid}, not uid {getuid()}"
+    return None
 
 
 def get_app_data_dir() -> Path:
@@ -184,7 +211,10 @@ def get_app_data_dir() -> Path:
     global _data_dir_logged, _legacy_migration_cache
     configured = os.environ.get("SECAPPLIANCE_DATA_DIR")
     if configured and configured.strip():
-        target = Path(configured.strip()).expanduser().resolve()
+        raw_target = Path(configured.strip()).expanduser()
+        if os.name != "nt" and raw_target.is_symlink():
+            raise DataDirError(raw_target, "it is a symbolic link")
+        target = raw_target.resolve()
         try:
             # Keep scan data private to the owner. Windows ignores the mode bit.
             target.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -193,6 +223,9 @@ def get_app_data_dir() -> Path:
             probe.unlink()
         except OSError as exc:
             raise DataDirError(target, str(exc)) from exc
+        rejection = _data_dir_rejection(target)
+        if rejection:
+            raise DataDirError(target, rejection)
         # DATA-01: an existing directory may predate the 0700 creation
         # mode (mkdir's mode is ignored when it already exists), so
         # validate/tighten it; failure warns, never aborts.
@@ -220,13 +253,37 @@ def get_app_data_dir() -> Path:
             _legacy_migration_cache = (platform_dir, legacy_dir, chosen)
             platform_dir = chosen
         candidates.append(platform_dir)
-    except Exception:
+    except ImportError:
         # platformdirs is optional; without it the fallbacks below are used.
         pass
+    except Exception as exc:
+        # Row 28: a platformdirs/migration defect must be visible,
+        # not silently indistinguishable from "not installed".
+        logger.warning(
+            f"platformdirs data directory unavailable ({exc}); "
+            "using fallback data directories.")
     candidates.append(Path.home() / ".secappliance")
-    candidates.append(Path(tempfile.gettempdir()) / "SecAppliance")
+    # Row 7: temp fallback is created with mkdtemp below (unique,
+    # owner-only), never the predictable shared SecAppliance path.
+    candidates.append(None)  # type: ignore[list-item]
 
     for index, candidate in enumerate(candidates):
+        if candidate is None:
+            try:
+                temp_root = Path(tempfile.gettempdir())
+                temp_root.mkdir(parents=True, exist_ok=True)
+                candidate = Path(tempfile.mkdtemp(
+                    prefix="SecAppliance-", dir=str(temp_root)))
+            except OSError as exc:
+                logger.warning(f"Temporary data directory unavailable ({exc})")
+                continue
+            candidates[index] = candidate
+        rejection = _data_dir_rejection(candidate)
+        if rejection and candidate.exists():
+            logger.warning(
+                f"Data directory {candidate} rejected ({rejection}); "
+                "trying the next fallback")
+            continue
         try:
             # Keep scan data private to the owner. Windows ignores the mode bit.
             candidate.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -236,6 +293,9 @@ def get_app_data_dir() -> Path:
             probe.write_text("", encoding="utf-8")
             probe.unlink()
             ensure_private_dir(candidate)
+            rejection = _data_dir_rejection(candidate)
+            if rejection:
+                raise OSError(rejection)
         except OSError as exc:
             logger.warning(f"Data directory {candidate} is not usable ({exc}); trying the next fallback")
             continue
@@ -721,6 +781,16 @@ def scan(
         if not ssh_key.is_file() or not os.access(ssh_key, os.R_OK):
             console.print(f"[red]Error: --ssh-key file is not a readable file: {_esc(ssh_key)}[/red]")
             raise typer.Exit(code=1)
+        if os.name != "nt":
+            try:
+                key_mode = ssh_key.stat().st_mode & 0o777
+            except OSError:
+                key_mode = 0
+            if key_mode & 0o077:
+                console.print(
+                    f"[yellow]Warning: ssh-key file permissions are "
+                    f"{key_mode:04o}; other local users may read the "
+                    "private key. chmod 600 is recommended.[/yellow]")
 
     if not is_multi_host(target) and is_excluded(target, exclude_networks):
         console.print("[red]Error: target is excluded.[/red]")
@@ -846,6 +916,11 @@ def scan(
     # variable first, otherwise prompt without echo.
     credentials = None
     if username and ssh_key is not None:
+        if os.environ.get("SECAPPLIANCE_PASSWORD"):
+            console.print(
+                "[yellow]Warning: key passphrase taken from "
+                "SECAPPLIANCE_PASSWORD, which is visible in the process "
+                "environment.[/yellow]")
         # Key auth: no prompt. The env var, when set, is the key
         # passphrase — stored in its own field (SEC-03), never as the
         # login password, so it cannot be offered as password auth.
@@ -926,7 +1001,18 @@ def scan(
     # Ensure output directory exists. A failure here is a runtime
     # error (exit 1, clean message), never a traceback (API-01).
     try:
-        output_dir.mkdir(parents=True, exist_ok=True)
+        existed = output_dir.exists()
+        output_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if existed and os.name != "nt":
+            out_mode = output_dir.stat().st_mode & 0o777
+            if out_mode & 0o077:
+                # Row 30: reports are sensitive, but an existing
+                # output dir may be intentionally shared — warn,
+                # never force-tighten the operator's directory.
+                console.print(
+                    f"[yellow]Warning: output directory permissions "
+                    f"are {out_mode:04o}; other local users may read "
+                    "the reports written there.[/yellow]")
     except OSError as exc:
         console.print(
             f"[red]Error: cannot create output directory "

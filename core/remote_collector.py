@@ -1,6 +1,8 @@
 import os
 import re
 import socket
+import threading
+import time
 import paramiko
 import winrm
 import json
@@ -15,6 +17,11 @@ _SS_STATE_OVERRIDES = {"UNCONN": "UNCONNECTED"}
 
 #: First `users:(("name",pid=N,fd=M))` entry on the process column.
 _SS_PROCESS_RE = re.compile(r'\(\("(?P<name>[^"]+)",pid=(?P<pid>\d+)')
+
+#: Row 8: hard cap per collected stream; more is truncation, stated.
+MAX_COLLECT_BYTES = 4 * 1024 * 1024
+#: Total deadline for one remote command (both streams + exit status).
+COLLECT_TIMEOUT = 15.0
 
 #: Header tokens; `ss` prints a header row unless -H is used.
 _SS_HEADER_TOKENS = frozenset({"netid", "state"})
@@ -298,24 +305,81 @@ class RemoteCollector:
         return _result("unsupported", detail=f"unsupported auth type: {auth_type}")
 
     @staticmethod
-    def _run_ssh_command(ssh, command: str):
-        """Run one bounded command; return (exit_status, stdout, stderr)."""
-        _stdin, stdout, stderr = ssh.exec_command(command, timeout=15)
-        out = stdout.read().decode("utf-8", errors="ignore") if stdout else ""
-        err = ""
-        if stderr is not None:
+    def _run_ssh_command(ssh, command: str, timeout: float = COLLECT_TIMEOUT):
+        """Run one bounded command.
+
+        Returns (exit_status, stdout, stderr, truncated). Row 8:
+        both streams drain concurrently (sequential stdout-then-stderr
+        deadlocks when stderr fills its window), each read is capped
+        at MAX_COLLECT_BYTES with truncation flagged (never silently
+        parsed as complete), one total deadline covers reads + exit
+        status, and an exit-status failure is a failure status (-1),
+        never success.
+        """
+        _stdin, stdout, stderr = ssh.exec_command(command, timeout=timeout)
+        results: Dict[str, Any] = {}
+
+        def drain(name, stream):
             try:
-                err = stderr.read().decode("utf-8", errors="ignore")
-            except Exception:
-                err = ""
+                chunks = []
+                total = 0
+                while stream and total <= MAX_COLLECT_BYTES:
+                    try:
+                        chunk = stream.read(
+                            min(65536, MAX_COLLECT_BYTES + 1 - total))
+                    except TypeError:
+                        # Minimal stream doubles with read() only.
+                        chunk = stream.read()[:MAX_COLLECT_BYTES + 1]
+                        chunks.append(chunk if isinstance(chunk, bytes)
+                                      else chunk.encode())
+                        break
+                    if not chunk:
+                        break
+                    if isinstance(chunk, str):
+                        chunk = chunk.encode()
+                    chunks.append(chunk)
+                    total += len(chunk)
+                results[name] = b"".join(chunks)
+            except Exception as exc:  # surfaced below as failure
+                results[name] = exc
+
+        threads = [threading.Thread(target=drain, args=(name, stream),
+                                     daemon=True)
+                   for name, stream in (("out", stdout), ("err", stderr))]
+        deadline = time.monotonic() + timeout
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(max(0.0, deadline - time.monotonic()))
+        if any(thread.is_alive() for thread in threads):
+            channel = getattr(stdout, "channel", None)
+            if channel is not None and hasattr(channel, "close"):
+                try:
+                    channel.close()
+                except Exception:
+                    pass
+            raise TimeoutError(
+                f"remote command exceeded {timeout:g}s total deadline")
+        for name in ("out", "err"):
+            if isinstance(results.get(name), Exception):
+                raise results[name]
+        raw_out = results.get("out") or b""
+        raw_err = results.get("err") or b""
+        truncated = (len(raw_out) > MAX_COLLECT_BYTES
+                     or len(raw_err) > MAX_COLLECT_BYTES)
+        out = raw_out[:MAX_COLLECT_BYTES].decode("utf-8", errors="ignore")
+        err = raw_err[:MAX_COLLECT_BYTES].decode("utf-8", errors="ignore")
+        # No channel object at all (minimal stream doubles): no
+        # exit status exists to fail; a present channel whose
+        # recv_exit_status raises is a failure (-1, row 8).
         status = 0
         channel = getattr(stdout, "channel", None)
         if channel is not None and hasattr(channel, "recv_exit_status"):
             try:
                 status = int(channel.recv_exit_status())
             except Exception:
-                status = 0
-        return status, out, err
+                status = -1
+        return status, out, err, truncated
 
     def _collect_ssh(self, target_ip: str, username: str, password: Optional[str] = None,
                      key_file: Optional[str] = None,
@@ -351,7 +415,9 @@ class RemoteCollector:
                             look_for_keys=False, allow_agent=False,
                             timeout=10)
 
-            status, output, stderr = self._run_ssh_command(ssh, "ss -tunp")
+            status, output, stderr, truncated = self._run_ssh_command(ssh, "ss -tunp")
+            if truncated:
+                return _result("parse_error", detail="ss output exceeded the collection size cap and was truncated; connections were not assessed from partial output", secret=(password, passphrase))
             if status != 0:
                 failure = _classify_command_failure(stderr)
                 if failure != "unsupported" and status != 127:
@@ -362,8 +428,10 @@ class RemoteCollector:
                     return _result(failure, detail=detail, secret=(password, passphrase))
                 # INV-03: ss is missing. Fall back to netstat instead of
                 # silently reporting zero connections.
-                n_status, n_output, n_stderr = self._run_ssh_command(
-                    ssh, "netstat -tunp")
+                n_status, n_output, n_stderr, n_truncated = \
+                    self._run_ssh_command(ssh, "netstat -tunp")
+                if n_truncated:
+                    return _result("parse_error", detail="netstat output exceeded the collection size cap and was truncated; connections were not assessed from partial output", secret=(password, passphrase))
                 if n_status != 0:
                     detail = ("neither ss nor netstat is available on the "
                               f"host (ss exit {status}, netstat exit "
@@ -420,6 +488,13 @@ class RemoteCollector:
             clean_username = clean_username[10:]
 
         cert_validation = 'ignore' if self.accept_invalid_certs else 'validate'
+        if self.accept_invalid_certs:
+            # Row 24: mirror the plaintext-HTTP warning; skipping TLS
+            # validation must never be silent at runtime.
+            logger.warning(
+                f"WinRM on {target_ip}: TLS certificate is not validated "
+                "(--accept-invalid-certs); a man-in-the-middle could "
+                "intercept the NTLM exchange.")
 
         # HTTPS on 5986 by default so NTLM credentials are never sent in the clear.
         if self.allow_insecure_winrm_http:
@@ -460,6 +535,14 @@ class RemoteCollector:
             }
             """
             result = session.run_ps(ps_script)
+            if len(result.std_out or b"") > MAX_COLLECT_BYTES or \
+                    len(result.std_err or b"") > MAX_COLLECT_BYTES:
+                return _result(
+                    "parse_error",
+                    detail="WinRM output exceeded the collection size "
+                           "cap and was truncated; connections were "
+                           "not assessed from partial output",
+                    secret=password)
 
             if result.status_code != 0:
                 stderr = result.std_err.decode('utf-8', errors='replace')

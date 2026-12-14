@@ -159,7 +159,11 @@ def attach_file_handler(logger: logging.Logger, log_path: Path | str, level: int
 
     path = Path(log_path)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if os.name != "nt" and not path.exists():
+            # Row 30: create owner-only from the first byte, no
+            # umask window before the chmod below.
+            os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
         file_handler = logging.FileHandler(path, encoding='utf-8')
     except OSError as exc:
         logger.warning(f"File logging disabled, writing to console only ({path}): {exc}")

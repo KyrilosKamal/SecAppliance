@@ -130,8 +130,10 @@ def test_cache_hit_is_not_a_request():
                           "Apache/2.4.52", stats=stats))
     # Phase G (ENRICH-01): a cache hit counts no request but records
     # the per-source status the cached data was produced under.
-    assert stats == {"calls": 0, "errors": 0, "source_status": {
-        "circl": "ok", "kev": "ok", "epss": "ok"}}
+    assert stats == {"calls": 0, "errors": 0,
+                     "_distinct_lookup_keys": {"apache/2.4.52"},
+                     "source_status": {
+                         "circl": "ok", "kev": "ok", "epss": "ok"}}
 
 
 def test_unparseable_banner_is_not_a_request():

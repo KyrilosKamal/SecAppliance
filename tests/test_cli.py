@@ -308,7 +308,9 @@ def test_fallback_dir_is_created_with_mode_0700(monkeypatch, workdir, caplog):
     with caplog.at_level(logging.WARNING, logger="secappliance"):
         resolved = main_module.get_app_data_dir()
 
-    assert resolved == workdir / "temp" / "SecAppliance"
-    assert stat.S_IMODE(resolved.stat().st_mode) == 0o700
+    # Row 7: unique mkdtemp fallback, never the predictable name.
+    assert resolved.parent == workdir / "temp"
+    assert resolved.name.startswith("SecAppliance-")
+    assert stat.S_IMODE(resolved.stat().st_mode) & 0o777 == 0o700
     warnings = " ".join(r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
     assert "temporary location" in warnings, warnings

@@ -231,7 +231,7 @@ class DatabaseManager:
             db_path: Path to the SQLite database file.
         """
         self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.connection: Optional[aiosqlite.Connection] = None
         # Single connection => single transaction. Every write path must hold
         # this lock across execute+commit so one task's rollback cannot discard
@@ -241,13 +241,25 @@ class DatabaseManager:
     async def connect(self) -> None:
         """Establish a connection to the database."""
         try:
+            if os.name != "nt" and not self.db_path.exists():
+                # Row 30: owner-only from creation, no umask window.
+                os.close(os.open(self.db_path,
+                                 os.O_CREAT | os.O_WRONLY, 0o600))
             self.connection = await aiosqlite.connect(self.db_path)
+            # Row 14: WAL so report readers don't block writers (and
+            # vice versa) across concurrent processes. Migration
+            # backups use sqlite's backup API, which is WAL-safe.
+            await self.connection.execute("PRAGMA journal_mode=WAL")
             # Enable foreign key constraints
             await self.connection.execute("PRAGMA foreign_keys = ON")
             await self.connection.commit()
             # DATA-01: the database holds scan results; keep it
             # owner-only on POSIX (best-effort, warns on failure).
             ensure_private_file(self.db_path)
+            for suffix in ("-wal", "-shm"):
+                sidecar = Path(str(self.db_path) + suffix)
+                if sidecar.exists():
+                    ensure_private_file(sidecar)
             logger.info(f"Connected to database at {self.db_path}")
         except Exception as e:
             logger.error(f"Failed to connect to database: {e}")
@@ -458,6 +470,10 @@ class DatabaseManager:
                 current = await self._apply_migrations(current)
 
                 await self.connection.commit()
+                for suffix in ("-wal", "-shm"):
+                    sidecar = Path(str(self.db_path) + suffix)
+                    if sidecar.exists():
+                        ensure_private_file(sidecar)
                 logger.info(
                     f"Database tables initialized successfully (schema v{current})."
                 )
@@ -519,6 +535,11 @@ class DatabaseManager:
                 destination = sqlite3.connect(str(temporary))
                 try:
                     source.backup(destination)
+                    # Row 14 interplay: source may be WAL; the backup
+                    # must be a standalone file, not WAL + sidecars
+                    # that a glob/retry could mistake for backups.
+                    destination.execute("PRAGMA journal_mode=DELETE")
+                    destination.commit()
                 finally:
                     destination.close()
             finally:
@@ -538,6 +559,12 @@ class DatabaseManager:
             except OSError:
                 pass
             raise
+        finally:
+            for suffix in ("-wal", "-shm"):
+                try:
+                    Path(str(temporary) + suffix).unlink()
+                except OSError:
+                    pass
         logger.info(f"Database backed up before migration: {target}")
 
     async def _stored_schema_version(self) -> int:

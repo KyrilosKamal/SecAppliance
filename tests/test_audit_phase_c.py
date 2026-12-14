@@ -20,7 +20,7 @@ from core.web_scanner import WebScanner
 from tests.helpers import open_db, run
 
 ROOT = Path(__file__).resolve().parent.parent
-SIGNATURES = json.loads((ROOT / "config" / "signatures.json").read_text())
+SIGNATURES = json.loads((ROOT / "config" / "signatures.json").read_text(encoding="utf-8"))
 
 
 # ---------------------------------------------------------------- REL-01
@@ -549,7 +549,7 @@ def test_web04_coverage_note_in_report_limitations(workdir):
         assert needle in notes
     html = Path(paths["paths"]["html"]).read_text(encoding="utf-8")
     assert "SQL injection" in html and "business logic" in html
-    report = json.loads(Path(paths["paths"]["json"]).read_text())
+    report = json.loads(Path(paths["paths"]["json"]).read_text(encoding="utf-8"))
     assert "SSRF" in " ".join(report["scan_limitations"])
 
 
@@ -601,7 +601,7 @@ def test_cve04_product_only_separate_count_and_label(workdir):
 # ------------------------------------------------------------------ DOCs
 def test_doc01_security_policy_matches_implementation():
     text = (ROOT / "SECURITY.md").read_text(encoding="utf-8")
-    for needle in ("3.3.x", "--online", "vulnerability.circl.lu",
+    for needle in ("3.4.x", "--online", "vulnerability.circl.lu",
                    "known_exploited_vulnerabilities.json",
                    "api.first.org", "7 days", "SECAPPLIANCE_DATA_DIR",
                    "SECAPPLIANCE_PASSWORD", "--accept-unknown-hosts",

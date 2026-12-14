@@ -11,7 +11,7 @@
 
 [![Python Version](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-1075%20passing-brightgreen)](#development-and-testing)
+[![CI](https://github.com/KyrilosKamal/SecAppliance/actions/workflows/ci.yml/badge.svg)](https://github.com/KyrilosKamal/SecAppliance/actions/workflows/ci.yml)
 
 SecAppliance is an asynchronous network security scanner designed for authorized vulnerability assessments.
 
@@ -142,15 +142,15 @@ SecAppliance is not on PyPI yet, so install it straight from GitHub.
 the `secappliance` command on your PATH:
 
 ```bash
-pipx install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.3.5
-secappliance --version   # SecAppliance 3.3.5
+pipx install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.4.0
+secappliance --version   # SecAppliance 3.4.0
 ```
 
 Or, inside a virtual environment you manage yourself:
 
 ```bash
-pip install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.3.5
-secappliance --version   # SecAppliance 3.3.5
+pip install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.4.0
+secappliance --version   # SecAppliance 3.4.0
 ```
 
 ### Option B: clone and run from source (for development)
@@ -507,7 +507,7 @@ same `Report_<scan_id>_<timestamp>` stem:
 |---|---|---|
 | `html` | `Report_<id>_<timestamp>.html` | Executive report described above |
 | `json` | `Report_<id>_<timestamp>.json` | Versioned (`schema_version: 1`) machine-readable report |
-| `sarif` | `Report_<id>_<timestamp>.sarif` | SARIF 2.1.0 for GitHub code scanning / CI dashboards |
+| `sarif` | `Report_<id>_<timestamp>.sarif` | SARIF 2.1.0 for CI dashboards (GitHub code-scanning upload not yet verified) |
 
 All formats are built from the same findings list, so totals, severity
 breakdown and Risk Index always agree. No format contains credentials.
@@ -596,7 +596,7 @@ SecAppliance/
 ├── utils/                       # Logger, network utilities, scope,
 │                                # rate limiting
 │
-├── tests/                       # Offline pytest suite (1075 tests)
+├── tests/                       # Offline pytest suite (1099 tests)
 │
 ├── docs/
 │   ├── REVIEW_FIXES.md          # Engineering log
@@ -632,7 +632,7 @@ pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest -q
 ```
 
-The test suite contains 1075 tests and runs offline without requiring a live network.
+The test suite contains 1099 tests and runs offline without requiring a live network.
 
 ### Smoke Tests
 
@@ -665,17 +665,17 @@ For development guidelines and verification details, see:
 
 See [CHANGELOG.md](CHANGELOG.md) for the complete release history.
 
-**Latest documented release: 3.3.5**
+**Latest documented release: 3.4.0**
 
-Version 3.3.5 is a patch release (multi-model audit, Phases A+B)
-fixing hostile-input handling and silent false-clean results:
-NAT64/IPv4-compatible addresses no longer bypass `--exclude`,
-hostname answers landing on special-use space (loopback,
-link-local/metadata, multicast) are dropped, resource-exhaustion
-port errors are retried and reported as not-tested instead of
-"closed", and TLS probe timeouts, trust-handshake failures and
-HTTPS downgrade redirects are stated explicitly.
-See [docs/release-notes-v3.3.5.md](docs/release-notes-v3.3.5.md).
+Version 3.4.0 (multi-model audit, Phases C+D) hardens the
+credentialed collector (bounded SSH/WinRM output, no stream
+deadlock, exit-status failures stated), local data handling
+(data-directory ownership/symlink checks, unique temp fallback,
+owner-only creation, WAL), and online/reporting surfaces
+(known-product allowlist + distinct-lookup cap for `--online`,
+SARIF partial fingerprints, SHA-pinned CI actions). Phase A+B
+shipped as v3.3.5. See
+[docs/release-notes-v3.4.0.md](docs/release-notes-v3.4.0.md).
 
 Version 3.3.2 is a patch release (audit 7) fixing scope and
 assessment correctness: redirect DNS-rebinding can no longer escape

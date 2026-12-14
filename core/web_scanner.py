@@ -609,11 +609,12 @@ class WebScanner:
         if self.rate_limiter is not None:
             await self.rate_limiter.acquire()
         try:
-            _, writer = await asyncio.wait_for(
-                pinned_connect(host, port, context, validated,
-                               timeout=self.tls_probe_timeout),
-                timeout=self.tls_probe_timeout,
-            )
+            # Row 17: pinned_connect owns its timeout/cleanup; an
+            # outer wait_for could cancel it after connect but
+            # before the writer was assigned (socket-leak window).
+            _, writer = await pinned_connect(
+                host, port, context, validated,
+                timeout=self.tls_probe_timeout)
             tls = True
         except asyncio.TimeoutError:
             # Row 11: a probe *timeout* is not evidence of plain
@@ -1312,11 +1313,9 @@ class WebScanner:
         try:
             if self.rate_limiter is not None:
                 await self.rate_limiter.acquire()
-            _, writer = await asyncio.wait_for(
-                pinned_connect(host, port, context, validated,
-                               timeout=self.timeout.total),
-                timeout=self.timeout.total
-            )
+            _, writer = await pinned_connect(
+                host, port, context, validated,
+                timeout=self.timeout.total)
             try:
                 # Connected: any failure from here is NOT a
                 # connection failure.
@@ -1364,11 +1363,9 @@ class WebScanner:
         try:
             if self.rate_limiter is not None:
                 await self.rate_limiter.acquire()
-            _, writer = await asyncio.wait_for(
-                pinned_connect(host, port, verify_context, validated,
-                               timeout=self.timeout.total),
-                timeout=self.timeout.total
-            )
+            _, writer = await pinned_connect(
+                host, port, verify_context, validated,
+                timeout=self.timeout.total)
             writer.close()
             try:
                 await writer.wait_closed()

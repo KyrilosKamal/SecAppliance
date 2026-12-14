@@ -2134,3 +2134,28 @@ probe timeout/refused, trust limitation, downgrade finding,
 CLI integration all-formats + `--fail-on`).
 Verification: full suite + coverage, ruff/mypy/py_compile,
 `--version`, loopback smoke recorded in the PR.
+
+## Multi-model audit Phase C+D + v3.4.0 (branch `fix/multi-audit-phase-cd-v3.4.0`)
+
+Scope = synthesis rows 8,7,30,31,25,24,28,17,19,20 (C) and
+5,40,14,41,43,47,48,23 (D) only; NOT-do list binding (no Teredo,
+UDP/DAST/PyPI/SQLCipher, exit-code renumber, passphrase env split,
+wholesale ruff-S/mypy). Decisions: synthesis defaults — row 5
+known-product allowlist + 50 distinct cap (empty counts); row 7
+env-dir error vs candidate skip, mkdtemp temp; row 30 warn-not-force
+on existing output dir; row 14 WAL with backup journal reset to
+DELETE + sidecar cleanup/perms (backup interplay verified by
+DB-01 tests); row 23 SHA pins verified via git ls-remote
+(checkout v4 11d5960, setup-python v5 a26af69), --require-hashes
+skipped per synthesis. Rows 29/37/6 decisions not in C+D scope.
+Release prep: version 3.4.0, CHANGELOG `[3.4.0] - 2026-12-14`,
+README/website 1099, `docs/release-notes-v3.4.0.md`.
+Tests: `tests/test_multi_audit_phase_cd.py` (24: SSH cap/deadlock/
+exit-status, WinRM cap+warning, symlink/ownership/temp/platformdirs,
+log/DB perms, legacy symlink, warnings, wait_for/session/severity,
+allowlist/cap, SARIF fingerprint/IPv6, WAL, SHA/badge/SECURITY,
+CLI integration all-formats + `--fail-on`); existing assertions
+updated for intended behavior (unknown severity LOW, unique temp
+fallback, distinct-keys stats, SECURITY 3.4.x).
+Verification: full suite + coverage, ruff/mypy/py_compile,
+`--version`, loopback smoke recorded in the PR.

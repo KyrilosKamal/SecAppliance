@@ -18,6 +18,7 @@ Two paths produce byte-identical reports (modulo generation time):
 """
 import asyncio
 import functools
+import hashlib
 import json
 import ipaddress
 import re
@@ -78,8 +79,9 @@ RISK_INDEX_NOTE = (
 def normalize_severity(value) -> str:
     """Return one of the five severity buckets.
 
-    Case-insensitive and whitespace tolerant; None, empty and unknown values
-    are treated as INFO so no finding can silently escape a count.
+    Case-insensitive and whitespace tolerant; None/empty are INFO,
+    unknown non-empty values are LOW (row 20: fail-safe direction,
+    so an unrecognised severity cannot escape a --fail-on low gate).
 
     Args:
         value: A stored severity string (``"High"``, ``"CRITICAL"``, ...).
@@ -88,7 +90,9 @@ def normalize_severity(value) -> str:
         "CRITICAL", "HIGH", "MEDIUM", "LOW" or "INFO".
     """
     text = str(value).strip().upper() if value is not None else ""
-    return text if text in _SEVERITIES else "INFO"
+    if text in _SEVERITIES:
+        return text
+    return "LOW" if text else "INFO"
 
 
 def _web_finding(row) -> dict:
@@ -560,8 +564,12 @@ def _sarif_result(finding) -> dict:
     message = f"{finding.get('title')} on {target} ({severity})"
     if finding.get("description"):
         message += f": {finding['description']}"
+    fingerprint = hashlib.sha256(
+        f"{finding.get('title')}|{target}|{finding.get('source')}"
+        .encode("utf-8")).hexdigest()
     return {
         "ruleId": _rule_id(finding.get("title")),
+        "partialFingerprints": {"secappliance/v1": fingerprint},
         "level": _SARIF_LEVELS[severity],
         "message": {"text": message},
         "locations": [{
