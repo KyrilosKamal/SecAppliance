@@ -154,7 +154,7 @@ def test_integration_full_pipeline_phase_a(monkeypatch, workdir):
                 _resolve)
             out_dir = workdir / "reports"
             result = _invoke_cli(monkeypatch, workdir, [
-                "-t", "app.example.com", "--i-have-authorization",
+                "-t", "localhost", "--i-have-authorization",
                 "--exclude", "127.0.0.2",
                 "-p", str(banner.port),
                 "-w", f"{web.port},{tls.port}",
@@ -183,7 +183,7 @@ def test_integration_full_pipeline_phase_a(monkeypatch, workdir):
             # excluded address named, offline mode honesty.
             limitations = " ".join(report.get("scan_limitations") or [])
             assert "Redirect" in limitations and "not followed" in limitations
-            assert "app.example.com" in limitations
+            assert "localhost" in limitations
             assert "127.0.0.2" in limitations
             assert "offline" in limitations.lower()
 

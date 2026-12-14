@@ -299,7 +299,8 @@ def test_hostname_mismatch_with_patched_connect(workdir):
         server, port = await _serve_tls(cert_path, key_path)
         try:
             by_name = await WebScanner(
-                None, resolver=resolver).check_ssl(
+                None, resolver=resolver,
+                authorized_targets=["other.example.test"]).check_ssl(
                     "other.example.test", port)
             by_ip = await WebScanner(None).check_ssl("127.0.0.1", port)
             return by_name, by_ip
