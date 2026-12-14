@@ -2159,3 +2159,18 @@ updated for intended behavior (unknown severity LOW, unique temp
 fallback, distinct-keys stats, SECURITY 3.4.x).
 Verification: full suite + coverage, ruff/mypy/py_compile,
 `--version`, loopback smoke recorded in the PR.
+
+
+## v3.4.1 — audit decisions rows 29/37/6 (2026-12-14)
+
+Row 29: CGNAT 100.64.0.0/10 removed from INTERNAL_NETWORKS
+(attestation required; behavior change in CHANGELOG). Row 37:
+--concurrency flag (default 200, fd clamp in NetworkScanner
+unchanged, validated >=1); --rate default 0 kept + documented.
+Row 6: CIRCL API paginates list endpoints with page/per_page
+(verified in CIRCL Vulnerability-Lookup API docs); _fetch_records
+pages 25/page to MAX_RESULTS=200, short page stops, extra pages
+rate-limited + counted, cap states truncation limitation.
+Tests: tests/test_decisions_v341.py (5, red pre-fix: CGNAT incl.
+mapped form, flag help/validation, pagination 60, cap 200/8 pages,
+short page); test_scope CGNAT expectation flipped to False.
