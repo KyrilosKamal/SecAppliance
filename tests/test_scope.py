@@ -71,7 +71,7 @@ def test_count_hosts_single_host_excluded_is_zero():
     [
         ("192.168.1.0/24", True),
         ("10.0.0.1", True),
-        ("100.64.0.1", True),
+        ("100.64.0.1", False),
         ("::1", True),
         ("fe80::/64", True),
         ("localhost", True),

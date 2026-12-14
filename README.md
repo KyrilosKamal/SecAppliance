@@ -142,15 +142,15 @@ SecAppliance is not on PyPI yet, so install it straight from GitHub.
 the `secappliance` command on your PATH:
 
 ```bash
-pipx install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.4.0
-secappliance --version   # SecAppliance 3.4.0
+pipx install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.4.1
+secappliance --version   # SecAppliance 3.4.1
 ```
 
 Or, inside a virtual environment you manage yourself:
 
 ```bash
-pip install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.4.0
-secappliance --version   # SecAppliance 3.4.0
+pip install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.4.1
+secappliance --version   # SecAppliance 3.4.1
 ```
 
 ### Option B: clone and run from source (for development)
@@ -255,7 +255,8 @@ From a source checkout without installing, `python main.py [OPTIONS]` is equival
 | `--exclude` | str | Address or CIDR to exclude (repeatable) | None |
 | `--max-hosts` | int | Refuse scans exceeding this number of hosts | `0` (unlimited) |
 | `--i-have-authorization` | bool | Attest authorization for scanning targets outside internal ranges | False |
-| `--rate` | float | Maximum new outbound connection attempts per second across the run, including CIRCL/KEV/EPSS enrichment requests and credentialed collection | `0` (unlimited) |
+| `--rate` | float | Maximum new outbound connection attempts per second across the run, including CIRCL/KEV/EPSS enrichment requests and credentialed collection | `0` (unlimited; `--concurrency`/timeouts still bound the run) |
+| `--concurrency` | int | Maximum concurrent port-scan connections; clamped to the process file-descriptor budget where exposed | `200` |
 | `--dns-timeout` | float | Seconds to wait for one DNS lookup, forward (hostname pinning, redirect scope checks, CLI pre-resolution) or reverse (must be > 0) | `2.0` |
 | `--operator` | str | Operator name recorded in the report | Current OS user |
 | `--format` | `html` \| `json` \| `sarif` \| `all` | Report format(s) to write | `html` |
@@ -596,7 +597,7 @@ SecAppliance/
 ├── utils/                       # Logger, network utilities, scope,
 │                                # rate limiting
 │
-├── tests/                       # Offline pytest suite (1099 tests)
+├── tests/                       # Offline pytest suite (1104 tests)
 │
 ├── docs/
 │   ├── REVIEW_FIXES.md          # Engineering log
@@ -632,7 +633,7 @@ pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest -q
 ```
 
-The test suite contains 1099 tests and runs offline without requiring a live network.
+The test suite contains 1104 tests and runs offline without requiring a live network.
 
 ### Smoke Tests
 
@@ -665,7 +666,15 @@ For development guidelines and verification details, see:
 
 See [CHANGELOG.md](CHANGELOG.md) for the complete release history.
 
-**Latest documented release: 3.4.0**
+**Latest documented release: 3.4.1**
+
+Version 3.4.1 (multi-model audit decisions, rows 29/37/6): CGNAT
+`100.64.0.0/10` is no longer internal — scanning it needs
+`--i-have-authorization` (behavior change); new `--concurrency`
+flag (default 200, fd-clamped; `--rate` default stays unlimited);
+CIRCL lookups paginate (25/page) to a 200-record cap with the
+truncation limitation stated. See
+[docs/release-notes-v3.4.1.md](docs/release-notes-v3.4.1.md).
 
 Version 3.4.0 (multi-model audit, Phases C+D) hardens the
 credentialed collector (bounded SSH/WinRM output, no stream

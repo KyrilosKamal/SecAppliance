@@ -79,9 +79,11 @@ MAX_DISTINCT_LOOKUPS = 50
 #: Seconds before a lookup is abandoned; the scan must not stall on the network.
 LOOKUP_TIMEOUT = 10.0
 
-#: Per-request cap. The API returns up to 30 by default and some product queries
-#: are ~130 KB unconstrained, which is wasted work for a report section.
-MAX_RESULTS = 25
+#: CIRCL page size and total record cap (row 6, v3.4.1). The API
+#: paginates list endpoints with page/per_page; fetch pages of 25 up
+#: to 200 records, then state the truncation limitation.
+PAGE_SIZE = 25
+MAX_RESULTS = 200
 
 _SUFFIX = r"([-~+][A-Za-z0-9][A-Za-z0-9._-]*)?"
 _SSH_RE = re.compile(
@@ -495,31 +497,52 @@ def truncation_limitation(
     )
 
 
-async def _fetch_records(session: aiohttp.ClientSession, vendor: str, product: str,
-                         stats: Optional[Dict[str, int]] = None) -> List[Any]:
-    """Perform the single API request and return the raw record list."""
-    params = {"vendor": vendor, "product": product, "per_page": MAX_RESULTS}
+async def _fetch_page(session, vendor, product, page, stats):
+    params = {"vendor": vendor, "product": product,
+              "per_page": PAGE_SIZE, "page": page}
     async with session.get(API_SEARCH_URL, params=params) as response:
         if response.status != 200:
             logger.warning(
-                f"CIRCL lookup for {vendor}/{product} returned HTTP {response.status}"
-            )
-            # An HTTP error is an outage, not "no matching CVEs": count it so the
-            # caller can tell the online layer failed and offline is the fallback.
+                f"CIRCL lookup for {vendor}/{product} returned HTTP {response.status}")
             _bump(stats, "errors")
-            return []
+            return None
         payload = await response.json(content_type=None)
-
     if isinstance(payload, dict):
-        # The /vulnerability/search/{vendor}/{product} route wraps records per
-        # source; accept both shapes so a route change degrades instead of breaking.
         payload = [item for bucket in (payload.get("results") or {}).values()
                    for item in (bucket if isinstance(bucket, list) else [])]
     if not isinstance(payload, list):
         logger.warning(f"Unexpected CIRCL payload for {vendor}/{product}: {type(payload).__name__}")
         _bump(stats, "errors")
-        return []
+        return None
     return payload
+
+
+async def _fetch_records(session: aiohttp.ClientSession, vendor: str, product: str,
+                         stats: Optional[Dict[str, int]] = None,
+                         rate_limiter: Any = None) -> List[Any]:
+    """Fetch CIRCL pages (25/page) up to MAX_RESULTS records (row 6).
+
+    Stops on a short page. Each page after the first acquires the
+    shared rate limiter and counts as a call, like any other
+    outbound request. An error page returns what was gathered so
+    far (empty on first-page failure, preserving outage semantics
+    via the error counter)."""
+    records: List[Any] = []
+    page = 1
+    while len(records) < MAX_RESULTS:
+        if page > 1:
+            if rate_limiter is not None:
+                await rate_limiter.acquire()
+            if stats is not None:
+                stats["calls"] = stats.get("calls", 0) + 1
+        chunk = await _fetch_page(session, vendor, product, page, stats)
+        if chunk is None:
+            break
+        records.extend(chunk)
+        if len(chunk) != PAGE_SIZE:
+            break
+        page += 1
+    return records[:MAX_RESULTS]
 
 
 async def lookup_online_cves(
@@ -576,7 +599,8 @@ async def lookup_online_cves(
 
     try:
         records = await asyncio.wait_for(
-            _fetch_records(session, vendor, product_id, stats=stats), timeout=LOOKUP_TIMEOUT
+            _fetch_records(session, vendor, product_id, stats=stats,
+                           rate_limiter=rate_limiter), timeout=LOOKUP_TIMEOUT
         )
     except asyncio.TimeoutError:
         logger.warning(f"CIRCL lookup for {banner_key(product, version)} timed out")
