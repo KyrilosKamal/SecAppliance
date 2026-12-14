@@ -45,6 +45,30 @@ WEB_COVERAGE_NOTE = (
     "file upload, business logic, and API/DAST active exploitation."
 )
 
+#: NEW-05: explicit certificate-inspection outcomes. Conflating them
+#: reported a connected backend with no/unparseable certificate (or
+#: an analyser crash) as "could not connect", hiding what failed.
+CERT_CONNECTION_FAILED = "connection_failed"
+CERT_MISSING = "certificate_missing"
+CERT_UNPARSEABLE = "certificate_unparseable"
+CERT_ANALYSIS_FAILED = "certificate_analysis_failed"
+CERT_INSPECTED = "certificate_inspected"
+
+_CERT_STATE_REASONS = {
+    CERT_CONNECTION_FAILED:
+        "certificate inspection could not connect to that validated "
+        "address; its certificate was not assessed.",
+    CERT_MISSING:
+        "the connection presented no peer certificate; its "
+        "certificate checks were not assessed.",
+    CERT_UNPARSEABLE:
+        "the peer certificate could not be parsed; its "
+        "certificate checks were not assessed.",
+    CERT_ANALYSIS_FAILED:
+        "certificate analysis failed unexpectedly; its "
+        "certificate checks were not assessed.",
+}
+
 
 def _resolve_path(path: str) -> Path:
     """Resolve a config path, honoring relative paths from the project root."""
@@ -1181,8 +1205,9 @@ class WebScanner:
         # the only way to learn the dates and the issuer/subject. Doing this first
         # also means the date-bearing finding wins the dedup race below.
         context = self._get_ssl_context(verify=False)
-        inspected = False
-        cert_unparseable = False
+        # NEW-05: one explicit state per outcome; only a successfully
+        # analysed certificate is CERT_INSPECTED (NEW-03).
+        cert_state = CERT_CONNECTION_FAILED
         try:
             if self.rate_limiter is not None:
                 await self.rate_limiter.acquire()
@@ -1192,18 +1217,17 @@ class WebScanner:
                 timeout=self.timeout.total
             )
             try:
+                # Connected: any failure from here is NOT a
+                # connection failure.
+                cert_state = CERT_MISSING
                 # The stream transport exposes the TLS object as 'ssl_object'.
                 ssl_obj = writer.get_extra_info('ssl_object')
                 if ssl_obj:
                     der = ssl_obj.getpeercert(binary_form=True)
                     if der:
-                        # NEW-03: DER bytes alone are not an inspection;
-                        # only a successfully parsed/analysed
-                        # certificate counts as assessed.
-                        inspected = self._inspect_certificate(
+                        cert_state = self._inspect_certificate(
                             findings, host, port, der,
                             peer_ip=peer_ip_from_writer(writer))
-                        cert_unparseable = not inspected
             finally:
                 writer.close()
                 try:
@@ -1214,20 +1238,18 @@ class WebScanner:
             raise
         except Exception as e:
             logger.debug(f"SSL certificate inspection failed for {format_target(host, port)}: {e}")
-        if not inspected:
-            # FIND-06/NEW-03: this validated backend's certificate
-            # was not assessed; say exactly that instead of letting
-            # another backend's result stand for it. Protocol/cipher
-            # probes below run independently and record their own
-            # limitations, so this note must not claim they were
-            # not assessed.
-            reason = (
-                "the peer certificate could not be parsed; its "
-                "certificate checks were not assessed."
-                if cert_unparseable else
-                "certificate inspection could not connect to that "
-                "validated address; its certificate was not assessed."
-            )
+            if cert_state != CERT_CONNECTION_FAILED:
+                # Connected, then something unexpected failed while
+                # obtaining/analysing the certificate.
+                cert_state = CERT_ANALYSIS_FAILED
+        if cert_state != CERT_INSPECTED:
+            # FIND-06/NEW-03/NEW-05: this validated backend's
+            # certificate was not assessed; say exactly why instead
+            # of letting another backend's result stand for it.
+            # Protocol/cipher probes below run independently and
+            # record their own limitations, so this note must not
+            # claim they were not assessed.
+            reason = _CERT_STATE_REASONS[cert_state]
             for address in validated:
                 self._record_limitations([
                     f"TLS on {format_target(host, port)} via backend "
@@ -1366,26 +1388,35 @@ class WebScanner:
             "those results are not an all-clear. (%s)", ", ".join(unavailable)
         )
 
-    def _inspect_certificate(self, findings: List, host: str, port: int, der: bytes, peer_ip: Optional[str] = None) -> bool:
+    def _inspect_certificate(self, findings: List, host: str, port: int, der: bytes, peer_ip: Optional[str] = None) -> str:
         """Report everything the certificate itself proves, via tls_scanner.
 
-        Returns True only when the certificate was successfully
-        parsed and analysed (NEW-03); False when it could not be
-        parsed, so the caller records a not-tested limitation
-        instead of treating received DER bytes as an assessment.
+        Returns an explicit NEW-05 state: CERT_INSPECTED only when
+        the certificate was successfully parsed and analysed
+        (NEW-03), CERT_UNPARSEABLE for a parse failure, and
+        CERT_ANALYSIS_FAILED for any other analyser error — never
+        conflated with a connection failure by the caller.
         """
         try:
             facts = analyze_certificate(der, host)
         except ValueError as e:
             logger.debug(f"Could not parse the peer certificate for {format_target(host, port)}: {e}")
-            return False
+            return CERT_UNPARSEABLE
+        except Exception as e:
+            logger.debug(f"Certificate analysis failed for {format_target(host, port)}: {e}")
+            return CERT_ANALYSIS_FAILED
 
-        for finding in certificate_findings(facts):
+        try:
+            cert_findings = certificate_findings(facts)
+        except Exception as e:
+            logger.debug(f"Certificate analysis failed for {format_target(host, port)}: {e}")
+            return CERT_ANALYSIS_FAILED
+        for finding in cert_findings:
             self._add_ssl_finding(
                 findings, host, port, finding["type"], dict(finding["extra"]),
                 peer_ip=peer_ip
             )
-        return True
+        return CERT_INSPECTED
 
     def _add_ssl_finding(self, findings: List, host: str, port: int, error_type: str, extra: Dict = None, peer_ip: Optional[str] = None):
         """Helper to add SSL finding from signatures.
