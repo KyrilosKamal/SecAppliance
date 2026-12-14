@@ -171,16 +171,22 @@ def count_hosts(target: str, excludes: Iterable[ipaddress._BaseNetwork] = (),
         # A hostname: resolution happens in the scanner (SEC-02); as a pure
         # helper this can only report the single named target.
         return 1
-    # A mapped-IPv6 target normalizes to IPv4 with the same host
-    # count. A 6to4 target must NOT: the scanner expands the IPv6
-    # range itself, so counting the embedded IPv4 network would
-    # undercount the workload (NEW-02). Instead, IPv4 exclusions
-    # are translated into the target's own address space below,
+    # Transition-form targets must NOT normalize for counting: the
+    # scanner expands the IPv6 range itself via hosts(), whose
+    # interval differs from the embedded IPv4 network's (NEW-02
+    # 6to4; NEW-04 mapped: ::ffff:192.0.2.0/120 yields 255 hosts,
+    # the IPv4 /24 only 254, and /126 yields 3 vs the /30's 2).
+    # Preserve the original mapped/6to4 host interval and translate
+    # IPv4 exclusions into the target's own address space below,
     # mirroring is_excluded()'s per-address unwrapping.
     network = normalize_network(raw_network)
-    if isinstance(raw_network, ipaddress.IPv6Network) \
-            and raw_network.network_address.sixtofour is not None \
-            and raw_network.prefixlen >= 16:
+    if isinstance(raw_network, ipaddress.IPv6Network) and (
+            (raw_network.network_address.sixtofour is not None
+             and raw_network.prefixlen >= 16)
+            or (raw_network.prefixlen >= 96
+                and raw_network.network_address.ipv4_mapped is not None
+                and raw_network.broadcast_address.ipv4_mapped
+                is not None)):
         network = raw_network
 
     first, last = _host_interval(network)
