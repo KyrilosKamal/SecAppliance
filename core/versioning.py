@@ -77,9 +77,17 @@ _SUFFIX_WORD_RE = re.compile(
 ParsedVersion = Tuple[Tuple[int, ...], int, str, Tuple[int, ...]]
 
 
+#: Longest digit run accepted in a version component (row 26): a
+#: hostile 5000-digit Server header hit Python's int digit limit and
+#: raised ValueError out of compare_versions.
+_MAX_DIGITS = 18
+
+
 def _numbers(text: Optional[str]) -> Tuple[int, ...]:
     """Parse ``2.10`` into ``(2, 10)``; trailing zeros carry no meaning."""
     if not text:
+        return ()
+    if any(len(part) > _MAX_DIGITS for part in text.split(".")):
         return ()
     values = tuple(int(part) for part in text.split("."))
     while values and values[-1] == 0:
@@ -138,7 +146,10 @@ def parse_version(value) -> Optional[ParsedVersion]:
     if value is None:
         return None
     text = str(value).strip()
-    if not text:
+    if not text or len(text) > 128:
+        return None
+    if any(len(run) > _MAX_DIGITS
+           for run in re.findall(r"\d+", text)):
         return None
     # +build metadata never changes ordering; a pre-release before the
     # "+" is preserved because only the build part is dropped.

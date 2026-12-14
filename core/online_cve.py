@@ -118,6 +118,10 @@ def parse_banner(banner: str) -> Optional[Tuple[str, str]]:
     """
     if not banner:
         return None
+    # Row 3: hostile Server headers made the token regex quadratic
+    # (~0.2 s at 8 KB, per host, --online only). Real product/version
+    # tokens sit at the start; cap the input before any regex runs.
+    banner = banner[:256]
 
     match = _SSH_RE.search(banner)
     if match:

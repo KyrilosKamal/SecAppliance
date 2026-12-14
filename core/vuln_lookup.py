@@ -95,7 +95,8 @@ _VERSION_AFTER = r"[\s/_-]*v?(\d+(?:\.\d+)*[a-z]*\d*)"
 
 
 def _extract_version(alias: str, text: str) -> Optional[str]:
-    match = re.search(re.escape(alias) + _VERSION_AFTER, text, re.IGNORECASE)
+    match = re.search(r"(?<![A-Za-z0-9])" + re.escape(alias)
+                      + _VERSION_AFTER, text, re.IGNORECASE)
     return match.group(1) if match else None
 
 
@@ -111,8 +112,10 @@ def _extract_version_and_suffix(alias: str, text: str):
     unrecognized suffix is returned separately so the caller can
     downgrade confidence instead of inventing final-release equality.
     """
+    # Row 35: left boundary, so "xnginx"/"notapache" never match.
     match = re.search(
-        re.escape(alias) + _VERSION_AFTER + r"([-+~][^\s)]*)?",
+        r"(?<![A-Za-z0-9])" + re.escape(alias)
+        + _VERSION_AFTER + r"([-+~][^\s)]*)?",
         text, re.IGNORECASE)
     if not match:
         return None, None

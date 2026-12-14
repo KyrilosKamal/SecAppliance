@@ -14,7 +14,10 @@ from utils.net_utils import (
     format_target,
     resolve_forward_addresses,
 )
-from utils.scope import is_excluded, normalize_address, normalize_network
+from utils.scope import (
+    filter_special_use_addresses, is_excluded, normalize_address,
+    normalize_network,
+)
 from core.coverage import new_coverage, record_failure
 from core.database import DatabaseManager
 from core.signatures import load_signatures_file
@@ -451,6 +454,9 @@ class WebScanner:
         # so scan_host can assess/limit the final TLS endpoint even
         # when the header check produced no findings.
         self._final_urls: Dict[Tuple[str, int], str] = {}
+        # Row 10: original URLs whose redirect chain downgraded
+        # https -> http at some hop (final may upgrade again).
+        self._downgrade_chains: Set[str] = set()
         # (host, port) -> scope-validated addresses for that endpoint
         # (SEC-04), preserved from HTTP/redirect validation (or from
         # the TLS probe's own validation) so every TLS connection is
@@ -609,7 +615,16 @@ class WebScanner:
                 timeout=self.tls_probe_timeout,
             )
             tls = True
-        except (OSError, asyncio.TimeoutError) as exc:
+        except asyncio.TimeoutError:
+            # Row 11: a probe *timeout* is not evidence of plain
+            # HTTP (refused/protocol errors are). State it as
+            # not-tested and do not cache it as "not TLS".
+            self._record_limitations([
+                f"TLS detection probe for {format_target(host, port)} "
+                "timed out and was not tested; TLS assessment for "
+                "this endpoint may be incomplete."])
+            return False
+        except OSError as exc:
             # A failed probe means "not identified as TLS"; the header
             # check that follows is what confirms plain HTTP.
             logger.debug(f"No TLS detected on {format_target(host, port)}: {exc}")
@@ -723,6 +738,42 @@ class WebScanner:
                     "destination resolved to an invalid address") from None
         if any(is_excluded(address, self.exclude) for address in addresses):
             raise ValueError("destination is excluded")
+        # Row 2: a hostname answer landing on special-use space
+        # (loopback/link-local metadata/multicast/unspecified) is
+        # rejected unless that exact address was already approved
+        # for this hostname / inside an authorized network (the
+        # operator named that destination), or it is localhost
+        # resolving to loopback. IP-literal destinations above are
+        # the operator's explicit choice and unchanged. Private
+        # RFC1918 answers stay allowed. A hostname the operator
+        # explicitly authorized as a target is exempt here (the
+        # network scanner's stricter guard already filtered its
+        # pinned answers in the CLI flow); a *new* name appearing
+        # via redirect gets no such trust, and an authorized name
+        # whose answer changed is still caught by the approved-set
+        # check in _redirect_allowed.
+        try:
+            ipaddress.ip_address(hostname)
+            is_literal = True
+        except ValueError:
+            is_literal = False
+        if not is_literal and hostname.lower().rstrip(".") \
+                not in self._authorized_hostnames:
+            _allowed, special = filter_special_use_addresses(
+                addresses, hostname)
+            unapproved = [
+                address for address in special
+                if str(normalize_address(ipaddress.ip_address(
+                    str(address).split("%", 1)[0])))
+                not in self._approved_hostname_addresses.get(
+                    hostname.lower().rstrip("."), set())
+                and not self._in_authorized_scope(address)]
+            if unapproved:
+                raise ValueError(
+                    "destination resolved to special-use address(es) "
+                    f"{', '.join(unapproved)}; refusing to contact "
+                    "them via a hostname (name the IP literal "
+                    "directly if that destination is intended)")
         return list(addresses)
 
     async def _redirect_allowed(self, current_url: str, next_url: str,
@@ -782,6 +833,21 @@ class WebScanner:
                 next_port == original_port or next_port in self._authorized_ports):
             return True, "", addresses
         return False, "redirect destination is outside the authorized scope", []
+
+    def _note_downgrade(self, original_url: str, next_url: str) -> None:
+        """Row 10: record an https -> http redirect hop explicitly.
+
+        The plaintext final response's headers are still assessed and
+        attributed to the final URL, but the downgrade itself is a
+        finding/limitation — absence of HSTS on plaintext must not
+        read as the HTTPS endpoint being clean.
+        """
+        self._downgrade_chains.add(original_url)
+        self._record_limitations([
+            f"HTTPS downgrade redirect: {original_url} redirected to "
+            f"plaintext {next_url}; the final response was plaintext, "
+            "so HTTPS-only controls (e.g. HSTS) were not assessed on "
+            "the original HTTPS endpoint."])
 
     async def _fetch_headers(self, url: str, ssl_context, original_port: int):
         """GET ``url`` following only scope-approved redirects (SEC-01).
@@ -911,6 +977,9 @@ class WebScanner:
                     return headers, current_url, peer_ip
                 next_parts = urlsplit(next_url)
                 next_host = (next_parts.hostname or "").lower().rstrip(".")
+                if (urlsplit(current_url).scheme or "").lower() == "https" \
+                        and (next_parts.scheme or "").lower() == "http":
+                    self._note_downgrade(url, next_url)
                 pinned.pin(next_host, addresses)
                 next_port = next_parts.port or (
                     443 if next_parts.scheme == "https" else 80)
@@ -983,6 +1052,38 @@ class WebScanner:
             final_port = final_parts.port or (
                 443 if final_scheme == "https" else 80)
             self._final_urls[(host, port)] = final_url
+            if url in self._downgrade_chains or (
+                    scheme == "https" and final_scheme == "http"):
+                if url not in self._downgrade_chains:
+                    self._note_downgrade(url, final_url)
+                dedup_key = (final_host, final_port, peer_ip,
+                             "https_downgrade_redirect")
+                if dedup_key not in self.processed_vulns:
+                    self.processed_vulns.add(dedup_key)
+                    findings.append({
+                        "type": "https_downgrade_redirect",
+                        "detail": "HTTPS Downgrade Redirect",
+                        "host": final_host,
+                        "target_host": final_host,
+                        "target_ip": peer_ip,
+                        "port": final_port,
+                        "original_port": port,
+                        "protocol": final_scheme,
+                        "severity": "Medium",
+                        "description": (
+                            "The HTTPS endpoint redirects to a plaintext "
+                            f"HTTP response (original URL: {url}; final "
+                            f"URL: {final_url}). Header posture was "
+                            "evaluated on the plaintext response; "
+                            "HTTPS-only controls such as HSTS were not "
+                            "assessed on the original HTTPS endpoint."),
+                        "remediation": (
+                            "Redirect to HTTPS, not HTTP; serve the "
+                            "final response over TLS and send HSTS."),
+                        "url": final_url,
+                        "final_url": final_url,
+                        "original_url": url,
+                    })
 
             def header_values(name):
                 getall = getattr(headers, "getall", None)
@@ -1284,9 +1385,22 @@ class WebScanner:
                 self._add_ssl_finding(
                     findings, host, port, error_type,
                     peer_ip=getattr(e, "peer_ip", None))
-        except Exception:
-            # The handshake never completed (refused, timeout, protocol error).
-            pass
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            # Row 12: the verified handshake never completed for a
+            # non-certificate reason. When inspection succeeded, say
+            # trust was not assessed instead of letting its absence
+            # read as trusted. (When inspection already failed, its
+            # NEW-05 limitation covers the backend.)
+            if cert_state == CERT_INSPECTED:
+                for address in validated:
+                    self._record_limitations([
+                        f"TLS certificate trust (issuer/hostname) on "
+                        f"{format_target(host, port)} via backend "
+                        f"{address} was not assessed: the verified "
+                        f"handshake failed ({type(exc).__name__}: "
+                        f"{exc})."])
 
         if not verified:
             logger.warning(f"TLS certificate validation failed for {format_target(host, port)}")

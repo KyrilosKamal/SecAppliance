@@ -23,53 +23,142 @@ INTERNAL_NETWORKS = tuple(
 )
 
 
-def normalize_address(address):
-    """Unwrap IPv4 embedded in IPv6 transition forms (FIND-05).
+#: IPv6 transition prefixes embedding an IPv4 address, as
+#: (base network, bit offset of the embedded IPv4 field). Mapped,
+#: IPv4-compatible and NAT64 well-known embed in the low 32 bits;
+#: NAT64 local-use (RFC 6052 /48) embeds at bits 48-80; 6to4 at 16-48.
+#: Teredo is deliberately absent: its embedded fields name the Teredo
+#: server/client mapping, not plainly the destination host.
+_TRANSITION_PREFIXES = (
+    (ipaddress.ip_network("::ffff:0:0/96"), 96),
+    (ipaddress.ip_network("64:ff9b::/96"), 96),
+    (ipaddress.ip_network("64:ff9b:1::/48"), 48),
+    (ipaddress.ip_network("2002::/16"), 16),
+    (ipaddress.ip_network("::/96"), 96),
+)
 
-    ``::ffff:10.20.30.40`` (IPv4-mapped) and ``2002:0a14:1e28::``
-    (6to4 embedding 10.20.30.40) reach the same IPv4 host, so scope
-    checks must compare the embedded IPv4 address — comparing the
-    IPv6 form directly let both bypass an IPv4 exclusion. Teredo is
-    deliberately not unwrapped: its embedded IPv4 fields name the
-    Teredo server/client mapping, not plainly the destination host.
+
+def _embedded_ipv4(address):
+    """Embedded IPv4 of a transition-form IPv6 address, else None.
+
+    ``::`` and ``::1`` are the unspecified/loopback addresses, not
+    IPv4-compatible forms of 0.0.0.0/0.0.0.1, and never unwrap.
     """
-    if isinstance(address, ipaddress.IPv6Address):
-        if address.ipv4_mapped is not None:
-            return address.ipv4_mapped
-        if address.sixtofour is not None:
-            return address.sixtofour
-    return address
+    if not isinstance(address, ipaddress.IPv6Address):
+        return None
+    if int(address) <= 1:
+        return None
+    for base, offset in _TRANSITION_PREFIXES:
+        if address in base:
+            return ipaddress.IPv4Address(
+                (int(address) >> (128 - offset - 32)) & 0xFFFFFFFF)
+    return None
+
+
+def normalize_address(address):
+    """Unwrap IPv4 embedded in IPv6 transition forms (FIND-05, row 1).
+
+    ``::ffff:10.20.30.40`` (mapped), ``2002:0a14:1e28::`` (6to4),
+    ``64:ff9b::10.20.30.40`` / ``64:ff9b:1:a14:1e28::`` (NAT64) and
+    ``::10.20.30.40`` (IPv4-compatible) reach the same IPv4 host, so
+    scope checks must compare the embedded IPv4 address — comparing
+    the IPv6 form directly let each bypass an IPv4 exclusion.
+    RFC 6052 network-specific NAT64 prefixes are not unwrapped (they
+    are site-local configuration, documented limitation).
+    """
+    embedded = _embedded_ipv4(address)
+    return embedded if embedded is not None else address
 
 
 def normalize_network(network):
     """IPv4 form of a transition-form IPv6 network.
 
-    ``::ffff:10.0.0.0/104`` (mapped) is ``10.0.0.0/8`` and
-    ``2002:0a00::/24`` (6to4, NEW-02) embeds ``10.0.0.0/8``: the
-    embedded IPv4 occupies bits 16-48, so a 6to4 prefix of length
-    ``p >= 16`` fixes the first ``p - 16`` embedded bits (capped at
-    a full /32 once the prefix reaches the subnet bits). Networks
-    broader than the 6to4 space itself, and all other networks,
-    pass through unchanged.
+    The embedded IPv4 field starts at the transition prefix's offset,
+    so a prefix of length ``p`` fixes the first ``p - offset``
+    embedded bits (capped at a full /32). Networks broader than the
+    transition space itself, or straddling its edge, pass through
+    unchanged.
     """
-    if isinstance(network, ipaddress.IPv6Network) \
-            and network.prefixlen >= 96 \
-            and network.network_address.ipv4_mapped is not None \
-            and network.broadcast_address.ipv4_mapped is not None:
-        return ipaddress.IPv4Network(
-            (int(network.network_address.ipv4_mapped),
-             network.prefixlen - 96))
-    if isinstance(network, ipaddress.IPv6Network) \
-            and network.prefixlen >= 16 \
-            and network.network_address.sixtofour is not None:
-        embedded = (int(network.network_address) >> 80) & 0xFFFFFFFF
-        v4_prefix = min(32, network.prefixlen - 16)
+    if not isinstance(network, ipaddress.IPv6Network):
+        return network
+    for base, offset in _TRANSITION_PREFIXES:
+        if network.prefixlen < offset:
+            continue
+        if network.network_address not in base \
+                or network.broadcast_address not in base:
+            continue
+        if base == ipaddress.ip_network("::/96") \
+                and int(network.network_address) <= 1:
+            # Compat networks covering :: / ::1 do not unwrap: those
+            # are unspecified/loopback, not 0.0.0.0/0.0.0.1.
+            continue
+        embedded = (int(network.network_address)
+                    >> (128 - offset - 32)) & 0xFFFFFFFF
+        v4_prefix = min(32, network.prefixlen - offset)
         if v4_prefix:
             embedded &= (0xFFFFFFFF << (32 - v4_prefix)) & 0xFFFFFFFF
         else:
             embedded = 0
         return ipaddress.IPv4Network((embedded, v4_prefix))
     return network
+
+
+#: Special-use ranges a *hostname resolution* must never silently land
+#: on (row 2): loopback, link-local (incl. cloud metadata
+#: 169.254.169.254), unspecified/this-host, multicast. Private RFC1918
+#: stays allowed — internal assessments target it deliberately. An
+#: operator who really wants these names the IP literal directly.
+_SPECIAL_USE_NETWORKS = tuple(
+    ipaddress.ip_network(value)
+    for value in (
+        "127.0.0.0/8", "::1/128",
+        "169.254.0.0/16", "fe80::/10",
+        "0.0.0.0/8", "::/128",
+        "224.0.0.0/4", "ff00::/8",
+    )
+)
+
+
+def special_use_reason(address: str):
+    """Why ``address`` is special-use, or None (row 2 guard).
+
+    Both the address as given and its unwrapped IPv4 form are checked,
+    so a NAT64/mapped embedding of the metadata address is caught too.
+    """
+    try:
+        parsed = ipaddress.ip_address(str(address).split("%", 1)[0])
+    except ValueError:
+        return "invalid address"
+    for candidate in {parsed, normalize_address(parsed)}:
+        for network in _SPECIAL_USE_NETWORKS:
+            if candidate.version == network.version \
+                    and candidate in network:
+                return f"special-use address ({network})"
+    return None
+
+
+def filter_special_use_addresses(addresses, hostname: str):
+    """Split hostname answers into (allowed, dropped) (row 2).
+
+    ``localhost`` may resolve to loopback (that is its meaning) but
+    not to link-local/metadata/multicast answers. Every other
+    hostname loses special-use answers; private answers stay.
+    """
+    allowed: List[str] = []
+    dropped: List[str] = []
+    is_localhost = str(hostname).strip().lower().rstrip(".") == "localhost"
+    for address in addresses:
+        reason = special_use_reason(address)
+        if reason and is_localhost:
+            try:
+                parsed = normalize_address(
+                    ipaddress.ip_address(str(address).split("%", 1)[0]))
+            except ValueError:
+                parsed = None
+            if parsed is not None and parsed.is_loopback:
+                reason = None
+        (dropped if reason else allowed).append(address)
+    return allowed, dropped
 
 
 def parse_excludes(values: Iterable[str]) -> List[ipaddress._BaseNetwork]:
@@ -102,8 +191,8 @@ def is_excluded(ip_str: str, networks: Iterable[ipaddress._BaseNetwork]) -> bool
         return False
     # FIND-05: compare both the address as given and its unwrapped
     # IPv4 form, against each network and its unwrapped form, so a
-    # mapped/6to4 address cannot slip past an IPv4 exclusion (and an
-    # IPv4 address cannot slip past a mapped-form exclusion).
+    # transition-form address cannot slip past an IPv4 exclusion
+    # (and an IPv4 address cannot slip past a transition exclusion).
     candidates = {address, normalize_address(address)}
     for network in networks:
         for form in {network, normalize_network(network)}:
@@ -180,13 +269,10 @@ def count_hosts(target: str, excludes: Iterable[ipaddress._BaseNetwork] = (),
     # IPv4 exclusions into the target's own address space below,
     # mirroring is_excluded()'s per-address unwrapping.
     network = normalize_network(raw_network)
-    if isinstance(raw_network, ipaddress.IPv6Network) and (
-            (raw_network.network_address.sixtofour is not None
-             and raw_network.prefixlen >= 16)
-            or (raw_network.prefixlen >= 96
-                and raw_network.network_address.ipv4_mapped is not None
-                and raw_network.broadcast_address.ipv4_mapped
-                is not None)):
+    if isinstance(raw_network, ipaddress.IPv6Network) \
+            and network != raw_network:
+        # Any transition form (mapped/6to4/NAT64/compat): count the
+        # IPv6 interval the scanner actually expands.
         network = raw_network
 
     first, last = _host_interval(network)
@@ -198,17 +284,19 @@ def count_hosts(target: str, excludes: Iterable[ipaddress._BaseNetwork] = (),
             intervals.append((int(excluded.network_address),
                               int(excluded.broadcast_address)))
         elif network.version == 6 and excluded.version == 4:
-            # The IPv4 exclusion also covers the transition forms
-            # embedding it: 6to4 (2002:<ipv4>::) and mapped
-            # (::ffff:<ipv4>). Each is one contiguous interval.
+            # The IPv4 exclusion also covers every transition form
+            # embedding it (mapped, 6to4, NAT64 WKP + local-use,
+            # IPv4-compatible). Each is one contiguous interval:
+            # prefix bits, embedded field, then the free suffix.
             embedded = int(excluded.network_address)
             span = int(excluded.broadcast_address) - embedded
-            intervals.append(((0x2002 << 112) | (embedded << 80),
-                              (0x2002 << 112)
-                              | ((embedded + span) << 80)
-                              | ((1 << 80) - 1)))
-            intervals.append(((0xFFFF << 32) | embedded,
-                              (0xFFFF << 32) | (embedded + span)))
+            for base, offset in _TRANSITION_PREFIXES:
+                shift = 128 - offset - 32
+                base_int = int(base.network_address)
+                intervals.append((
+                    base_int | (embedded << shift),
+                    base_int | ((embedded + span) << shift)
+                    | ((1 << shift) - 1)))
         for raw_first, raw_last in intervals:
             cut_first = max(first, raw_first)
             cut_last = min(last, raw_last)

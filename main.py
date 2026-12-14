@@ -15,6 +15,7 @@ from typing import Optional, List
 import click
 import typer
 from rich.console import Console
+from rich.markup import escape as _markup_escape
 
 from core.database import DatabaseManager
 from core.network_scanner import (
@@ -40,7 +41,7 @@ from core.report_generator import HTMLReportGenerator, gate_count_at_or_above
 from utils.logger import attach_file_handler, logger
 
 #: Single source of truth for the release version (also printed by --version).
-__version__ = "3.3.4"
+__version__ = "3.3.5"
 
 
 class AuthType(str, Enum):
@@ -57,6 +58,16 @@ if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
 else:
     # Running in normal Python environment
     console = Console()
+
+
+def _esc(value) -> str:
+    """Escape operator/hostile text for Rich markup (row 27).
+
+    Interpolating raw values into ``console.print(f"[red]{exc}[/red]")``
+    let a ``[/foo]`` in a target/port/exception crash the CLI with
+    MarkupError instead of printing the error.
+    """
+    return _markup_escape(str(value))
 
 
 class DataDirError(Exception):
@@ -298,7 +309,7 @@ def parse_ports(port_string: str) -> List[int]:
                     raise ValueError("port range must be between 1 and 65535")
                 ports_list.extend(range(start, end + 1))
             except ValueError:
-                console.print(f"[red]Error: Invalid port range '{part}'. Use format like '1-1024'.[/red]")
+                console.print(f"[red]Error: Invalid port range '{_esc(part)}'. Use format like '1-1024'.[/red]")
                 raise typer.Exit(code=1) from None
         else:
             # Single port
@@ -308,9 +319,11 @@ def parse_ports(port_string: str) -> List[int]:
                     raise ValueError("port must be between 1 and 65535")
                 ports_list.append(port)
             except ValueError:
-                console.print(f"[red]Error: Invalid port '{part}'. Please provide an integer between 1 and 65535.[/red]")
+                console.print(f"[red]Error: Invalid port '{_esc(part)}'. Please provide an integer between 1 and 65535.[/red]")
                 raise typer.Exit(code=1) from None
-    return ports_list
+    # Row 9: deduplicated (operator order preserved), so workload
+    # estimates and the scan itself never probe a port twice.
+    return list(dict.fromkeys(ports_list))
 
 
 #: Report formats --format accepts; "all" expands to every format.
@@ -620,7 +633,7 @@ def scan(
         fail_on_severity = parse_fail_on(fail_on)
         online_enabled = resolve_online_enabled(online=online, offline=offline)
     except ValueError as exc:
-        console.print(f"[red]Error: {exc}[/red]")
+        console.print(f"[red]Error: {_esc(exc)}[/red]")
         raise typer.Exit(code=1) from None
     # Effective mode for every downstream consumer: offline unless --online.
     offline = not online_enabled
@@ -643,7 +656,7 @@ def scan(
     except typer.Exit:
         raise
     except Exception as e:
-        console.print(f"[red]Error parsing ports: {e}[/red]")
+        console.print(f"[red]Error parsing ports: {_esc(e)}[/red]")
         raise typer.Exit(code=1) from None
 
     if not ports_list:
@@ -675,7 +688,7 @@ def scan(
     try:
         exclude_networks = parse_excludes(exclude)
     except ValueError as exc:
-        console.print(f"[red]Error: {exc}[/red]")
+        console.print(f"[red]Error: {_esc(exc)}[/red]")
         raise typer.Exit(code=1) from None
 
     if not i_have_authorization and not is_internal_target(target):
@@ -706,7 +719,7 @@ def scan(
             console.print("[red]Error: --ssh-key is only valid with --auth-type ssh.[/red]")
             raise typer.Exit(code=1)
         if not ssh_key.is_file() or not os.access(ssh_key, os.R_OK):
-            console.print(f"[red]Error: --ssh-key file is not a readable file: {ssh_key}[/red]")
+            console.print(f"[red]Error: --ssh-key file is not a readable file: {_esc(ssh_key)}[/red]")
             raise typer.Exit(code=1)
 
     if not is_multi_host(target) and is_excluded(target, exclude_networks):
@@ -732,14 +745,14 @@ def scan(
                 resolve_hostname_addresses_async(target, timeout=dns_timeout))
         except (TimeoutError, OSError) as exc:
             console.print(
-                f"[red]Error: could not resolve target '{target}' to apply "
+                f"[red]Error: could not resolve target '{_esc(target)}' to apply "
                 f"scope controls: "
-                f"{dns_failure_reason(exc, timeout=dns_timeout)}[/red]"
+                f"{_esc(dns_failure_reason(exc, timeout=dns_timeout))}[/red]"
             )
             raise typer.Exit(code=1) from None
         if not resolved:
             console.print(
-                f"[red]Error: target '{target}' resolved to no address "
+                f"[red]Error: target '{_esc(target)}' resolved to no address "
                 "records; nothing to scan.[/red]"
             )
             raise typer.Exit(code=1)
@@ -747,21 +760,21 @@ def scan(
             resolved, exclude_networks)
         if not allowed:
             console.print(
-                f"[red]Error: target '{target}' resolves only to excluded "
-                f"address(es): {', '.join(resolved) or 'none'}.[/red]"
+                f"[red]Error: target '{_esc(target)}' resolves only to excluded "
+                f"address(es): {_esc(', '.join(resolved) or 'none')}.[/red]"
             )
             raise typer.Exit(code=1)
         if username and not creds_all_hosts and len(allowed) > 1:
             console.print(
-                f"[red]Error: target '{target}' resolves to "
-                f"{len(allowed)} addresses ({', '.join(allowed)}), so "
+                f"[red]Error: target '{_esc(target)}' resolves to "
+                f"{_esc(len(allowed))} addresses ({_esc(', '.join(allowed))}), so "
                 "credentials would be sent to every host. Pass "
                 "--creds-all-hosts to confirm.[/red]"
             )
             raise typer.Exit(code=1)
         if max_hosts > 0 and len(allowed) > max_hosts:
             console.print(
-                f"[red]Error: target expands to more than {max_hosts} hosts. "
+                f"[red]Error: target expands to more than {_esc(max_hosts)} hosts. "
                 "Narrow the target, add --exclude, or raise --max-hosts.[/red]"
             )
             raise typer.Exit(code=1)
@@ -772,7 +785,7 @@ def scan(
         counted = count_hosts(target, exclude_networks, max_hosts)
         if counted > max_hosts:
             console.print(
-                f"[red]Error: target expands to more than {max_hosts} hosts. "
+                f"[red]Error: target expands to more than {_esc(max_hosts)} hosts. "
                 "Narrow the target, add --exclude, or raise --max-hosts.[/red]"
             )
             raise typer.Exit(code=1)
@@ -808,22 +821,22 @@ def scan(
         if estimate["min_seconds_at_rate"] is not None else "")
     console.print(
         f"[cyan]Workload estimate (approximate, not an upper bound): "
-        f"{estimate['hosts']:,} host(s) x "
-        f"{estimate['ports']:,} port(s) = "
-        f"{estimate['port_attempts']:,} port attempts"
-        f" (+{estimate['discovery_attempts']:,} discovery, "
-        f"+{estimate['web_attempts']:,} web, "
-        f"+{estimate['redirect_attempts']:,} redirect hops, "
-        f"+{estimate['tls_attempts']:,} TLS probes, "
-        f"+{estimate['credentialed_attempts']:,} credentialed, "
-        f"+{estimate['enrichment_attempts']:,} enrichment; "
-        f"{estimate['total_attempts']:,} total){rate_note}.[/cyan]"
+        f"{_esc(format(estimate['hosts'], ','))} host(s) x "
+        f"{_esc(format(estimate['ports'], ','))} port(s) = "
+        f"{_esc(format(estimate['port_attempts'], ','))} port attempts"
+        f" (+{_esc(format(estimate['discovery_attempts'], ','))} discovery, "
+        f"+{_esc(format(estimate['web_attempts'], ','))} web, "
+        f"+{_esc(format(estimate['redirect_attempts'], ','))} redirect hops, "
+        f"+{_esc(format(estimate['tls_attempts'], ','))} TLS probes, "
+        f"+{_esc(format(estimate['credentialed_attempts'], ','))} credentialed, "
+        f"+{_esc(format(estimate['enrichment_attempts'], ','))} enrichment; "
+        f"{_esc(format(estimate['total_attempts'], ','))} total){_esc(rate_note)}.[/cyan]"
     )
     if estimate["total_attempts"] > MAX_WORKLOAD_ATTEMPTS and not force:
         console.print(
             f"[red]Error: estimated workload (approximate, including "
             f"TLS/redirect/credentialed/enrichment attempts) exceeds "
-            f"{MAX_WORKLOAD_ATTEMPTS:,} connection attempts. Narrow the "
+            f"{_esc(format(MAX_WORKLOAD_ATTEMPTS, ','))} connection attempts. Narrow the "
             "target/ports, or pass --force to run it anyway.[/red]"
         )
         raise typer.Exit(code=1)
@@ -881,7 +894,7 @@ def scan(
         # something to silently replace with another location.
         console.print(
             f"[red]Error: SECAPPLIANCE_DATA_DIR is not usable: "
-            f"{exc.path} ({exc.reason}).[/red]"
+            f"{_esc(exc.path)} ({_esc(exc.reason)}).[/red]"
         )
         raise typer.Exit(code=1) from None
 
@@ -917,7 +930,7 @@ def scan(
     except OSError as exc:
         console.print(
             f"[red]Error: cannot create output directory "
-            f"{output_dir}: {exc}[/red]")
+            f"{_esc(output_dir)}: {_esc(exc)}[/red]")
         raise typer.Exit(code=1) from None
 
     # Run the scan
@@ -936,7 +949,7 @@ def scan(
                 target, cve_mode="offline" if offline else "online",
                 operator=operator_name, scope=scope_dict,
             )
-            console.print(f"[green]Scan started with ID: {scan_id}[/green]")
+            console.print(f"[green]Scan started with ID: {_esc(scan_id)}[/green]")
             if offline:
                 console.print("[cyan]Offline mode (default): no external calls; local signatures only. Pass --online for CIRCL/KEV/EPSS enrichment.[/cyan]")
             else:
@@ -1040,7 +1053,7 @@ def scan(
                 scan_id, report_formats, tool_version=__version__
             )
             for fmt, report_path in result["paths"].items():
-                console.print(f"[green]{fmt.upper()} report generated: {report_path}[/green]")
+                console.print(f"[green]{_esc(fmt.upper())} report generated: {_esc(report_path)}[/green]")
             # Gate counts, not a materialized findings list (PERF-02).
             return result["gate_counts"]
 
@@ -1076,14 +1089,14 @@ def scan(
     except DataDirError as exc:
         console.print(
             f"[red]Error: SECAPPLIANCE_DATA_DIR is not usable: "
-            f"{exc.path} ({exc.reason}).[/red]")
+            f"{_esc(exc.path)} ({_esc(exc.reason)}).[/red]")
         sys.exit(1)
     except Exception as exc:
         # Runtime failure: one clean error line and exit 1, with no
         # traceback unless --verbose (debug logging) was requested.
         if verbose:
             logger.exception("Scan failed")
-        console.print(f"[red]Error: {exc or type(exc).__name__}[/red]")
+        console.print(f"[red]Error: {_esc(exc or type(exc).__name__)}[/red]")
         sys.exit(1)
 
     # --fail-on: reports are already written; exit 2 when a finding
@@ -1095,8 +1108,8 @@ def scan(
         matched = gate_count_at_or_above(gate_counts or {}, fail_on_severity)
         if matched:
             console.print(
-                f"[red]{matched} finding(s) at or above "
-                f"{fail_on_severity} (--fail-on {fail_on_severity.lower()})[/red]"
+                f"[red]{_esc(matched)} finding(s) at or above "
+                f"{_esc(fail_on_severity)} (--fail-on {_esc(fail_on_severity.lower())})[/red]"
             )
             sys.exit(2)
 
