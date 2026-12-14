@@ -7,6 +7,34 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
 
 ## [Unreleased]
 
+## [3.3.4] - 2026-12-13
+
+Patch release (audit 9): exact mapped-target host counting and
+explicit TLS certificate-inspection failure states. No new
+features; default scans still make zero external calls.
+
+### Fixed
+- **Audit-9 NEW-04 — IPv4-mapped host counting undercounted.**
+  `count_hosts()` normalized a mapped target to IPv4, so
+  `::ffff:192.0.2.0/120` counted 254 (the IPv4 /24) while the
+  scanner expands the IPv6 range and yields 255 hosts; `/126`
+  counted 2 vs the scanner's 3. A `--max-hosts` cap could
+  therefore admit one host more than allowed. Mapped targets now
+  preserve their original IPv6 host interval (like 6to4 since
+  NEW-02), with IPv4 exclusions translated into the mapped
+  interval; `/120`, `/126`, `/127` and `/128` counts match
+  `network.hosts()` exactly, including the exact `--max-hosts`
+  boundary.
+- **Audit-9 NEW-05 — TLS failure states were conflated.** A
+  connected backend presenting no peer certificate, TLS being
+  unavailable on the connection, or a non-`ValueError` analyser
+  exception was reported as "could not connect". Certificate
+  inspection now ends in an explicit state —
+  `connection_failed`, `certificate_missing`,
+  `certificate_unparseable`, `certificate_analysis_failed` or
+  `certificate_inspected` — each non-inspected state recording
+  its own precise not-tested limitation.
+
 ## [3.3.3] - 2026-12-13
 
 Patch release (audit 8): scope consistency and TLS reporting
