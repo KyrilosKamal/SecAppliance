@@ -7,6 +7,8 @@ import ipaddress
 from typing import Iterable, List, Tuple
 
 #: Ranges considered "internal": scanning them needs no authorization attestation.
+#: CGNAT 100.64.0.0/10 is deliberately absent (row 29, v3.4.1): it is
+#: ISP shared address space, so it requires attestation like public space.
 INTERNAL_NETWORKS = tuple(
     ipaddress.ip_network(value)
     for value in (
@@ -15,7 +17,6 @@ INTERNAL_NETWORKS = tuple(
         "192.168.0.0/16",
         "127.0.0.0/8",
         "169.254.0.0/16",
-        "100.64.0.0/10",
         "fc00::/7",
         "::1/128",
         "fe80::/10",
