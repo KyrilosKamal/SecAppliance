@@ -2084,3 +2084,30 @@ finding intact, inspect success flag, precise connect-failure
 limitation, CLI integration all-formats). Verification: full
 suite 1022 passed, coverage 90.27% (gate 89%), ruff/mypy,
 `--version`, loopback smoke recorded in the PR.
+
+## Audit-9 NEW-04/NEW-05 + v3.3.4 release prep (branch `fix/audit9-new04-05-v3.3.4`)
+
+NEW-04: `count_hosts()` normalized mapped targets to IPv4, so
+`::ffff:192.0.2.0/120` counted 254 while the scanner's IPv6
+`hosts()` yields 255 (`/126`: 2 vs 3); `--max-hosts` could admit
+one host over the cap. Mapped targets now preserve the original
+IPv6 host interval like 6to4 (NEW-02), IPv4 exclusions translated
+into the mapped interval. NEW-05: missing peer certificate / TLS
+unavailable / non-`ValueError` analyser exception were reported
+as could-not-connect. `_check_ssl_pinned` now tracks an explicit
+state (`connection_failed` / `certificate_missing` /
+`certificate_unparseable` / `certificate_analysis_failed` /
+`certificate_inspected`), `_inspect_certificate()` returns the
+state, each non-inspected state records its precise limitation.
+Release prep in the same branch: version 3.3.4 single-sourced,
+CHANGELOG `[3.3.4] - 2026-12-13`, README/website version/count
+synced (1037; version/count strings only on the shipped layout),
+`docs/release-notes-v3.3.4.md` added.
+Tests: `tests/test_audit9_new04_05.py` (15: mapped /120 /126
+/127 /128 vs `hosts()`, translated exclusions, exact
+`--max-hosts` boundary unit + CLI, missing-cert x3,
+analysis-exception, unparseable/connect distinct, inspected
+clean, explicit states, CLI integration all-formats); audit-8
+inspect assertion updated to the explicit state. Verification:
+full suite, coverage, ruff/mypy, `--version`, loopback smoke
+recorded in the PR.
