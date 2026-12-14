@@ -20,7 +20,7 @@ from core.web_scanner import WebScanner
 from tests.helpers import open_db, run
 
 ROOT = Path(__file__).resolve().parent.parent
-SIGNATURES = json.loads((ROOT / "config" / "signatures.json").read_text())
+SIGNATURES = json.loads((ROOT / "config" / "signatures.json").read_text(encoding="utf-8"))
 
 
 # ---------------------------------------------------------------- REL-01
@@ -549,7 +549,7 @@ def test_web04_coverage_note_in_report_limitations(workdir):
         assert needle in notes
     html = Path(paths["paths"]["html"]).read_text(encoding="utf-8")
     assert "SQL injection" in html and "business logic" in html
-    report = json.loads(Path(paths["paths"]["json"]).read_text())
+    report = json.loads(Path(paths["paths"]["json"]).read_text(encoding="utf-8"))
     assert "SSRF" in " ".join(report["scan_limitations"])
 
 

@@ -241,7 +241,7 @@ def test_row30_legacy_migration_does_not_follow_symlinks(workdir):
     (legacy / "link.txt").symlink_to(secret)
     (legacy / "real.txt").write_text("real")
     chosen = main_module._migrate_legacy_data_dir(workdir / "new", legacy)
-    assert (chosen / "real.txt").read_text() == "real"
+    assert (chosen / "real.txt").read_text(encoding="utf-8") == "real"
     assert not (chosen / "link.txt").exists()
 
 
@@ -255,13 +255,13 @@ def test_row25_31_warnings_present_in_cli_source():
 
 # --- Row 17/19/20 one-liners ----------------------------------------------
 def test_row17_no_outer_wait_for_around_pinned_connect():
-    src = (Path(__file__).parent.parent / "core" / "web_scanner.py").read_text()
+    src = (Path(__file__).parent.parent / "core" / "web_scanner.py").read_text(encoding="utf-8")
     assert "wait_for(\n                pinned_connect" not in src
     assert "wait_for(\n            pinned_connect" not in src
 
 
 def test_row19_enrichment_session_has_explicit_timeout():
-    src = (Path(__file__).parent.parent / "core" / "network_scanner.py").read_text()
+    src = (Path(__file__).parent.parent / "core" / "network_scanner.py").read_text(encoding="utf-8")
     assert "ClientSession(" in src and "ClientTimeout(total=30" in src
 
 
@@ -329,7 +329,7 @@ def test_row14_database_uses_wal_and_private_sidecars(workdir):
 
 # --- Rows 23/41/43/47/48: CI pinning, badge, SECURITY ---------------------
 def test_row23_ci_actions_sha_pinned():
-    ci = (Path(__file__).parent.parent / ".github/workflows/ci.yml").read_text()
+    ci = (Path(__file__).parent.parent / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert "actions/checkout@11d5960a326750d5838078e36cf38b85af677262" in ci
     assert "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065" in ci
     assert "actions/checkout@v4" not in ci
@@ -337,14 +337,14 @@ def test_row23_ci_actions_sha_pinned():
 
 
 def test_row41_readme_ci_badge_not_static_count():
-    readme = (Path(__file__).parent.parent / "README.md").read_text()
+    readme = (Path(__file__).parent.parent / "README.md").read_text(encoding="utf-8")
     assert "actions/workflows/ci.yml/badge.svg" in readme
     assert "badge/tests-" not in readme
 
 
 def test_rows43_47_48_security_doc_sentences():
     sec = " ".join((Path(__file__).parent.parent / "SECURITY.md")
-                   .read_text().lower().split()).replace("`", "")
+                   .read_text(encoding="utf-8").lower().split()).replace("`", "")
     assert "wire presentation" in sec
     assert "not encrypted at rest" in sec
     assert "verbose logs as sensitive" in sec
