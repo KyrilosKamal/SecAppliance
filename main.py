@@ -41,7 +41,7 @@ from core.report_generator import HTMLReportGenerator, gate_count_at_or_above
 from utils.logger import attach_file_handler, logger
 
 #: Single source of truth for the release version (also printed by --version).
-__version__ = "3.4.0"
+__version__ = "3.4.1"
 
 
 class AuthType(str, Enum):
@@ -658,7 +658,10 @@ def scan(
         False, "--i-have-authorization", help="Attest that you are authorised to scan this target. This is recorded in the report as an attestation; it is not a technical block."
     ),
     rate: float = typer.Option(
-        0.0, "--rate", help="Maximum new outbound connection attempts per second across the whole run, including online enrichment requests (CIRCL/KEV/EPSS) and credentialed collection. Counts connection attempts, not packets."
+        0.0, "--rate", help="Maximum new outbound connection attempts per second across the whole run, including online enrichment requests (CIRCL/KEV/EPSS) and credentialed collection. Counts connection attempts, not packets. 0 (default) = unlimited rate; --concurrency and timeouts still bound the run."
+    ),
+    concurrency: int = typer.Option(
+        200, "--concurrency", help="Maximum concurrent port-scan connections (default 200). Clamped to the process file-descriptor budget where the platform exposes one."
     ),
     operator: Optional[str] = typer.Option(
         None, "--operator", help="Name recorded in the report as the person who ran the scan. Defaults to the OS user."
@@ -740,6 +743,10 @@ def scan(
 
     if rate < 0:
         console.print("[red]Error: --rate must be 0 (unlimited) or greater.[/red]")
+        raise typer.Exit(code=1)
+
+    if concurrency < 1:
+        console.print("[red]Error: --concurrency must be 1 or greater.[/red]")
         raise typer.Exit(code=1)
 
     # One limiter for the whole run; None means no pacing and no per-attempt cost.
@@ -1045,7 +1052,7 @@ def scan(
             console.print("[cyan]Starting network scan and connection collection...[/cyan]")
             network_scanner = NetworkScanner(
                 db,
-                max_concurrent=200,
+                max_concurrent=concurrency,
                 timeout=3.0,
                 verbose=verbose,
                 accept_unknown_hosts=accept_unknown_hosts,

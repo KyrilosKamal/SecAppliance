@@ -38,7 +38,7 @@ tool contacts exactly these endpoints:
 
 | Endpoint | What is sent | What comes back |
 | :--- | :--- | :--- |
-| `https://vulnerability.circl.lu/api/vulnerability/` | `vendor`, `product` and `per_page=25` query parameters derived from a parsed service banner / `Server` header. The banner **version is not sent**; version matching happens locally against the returned records. No target address, hostname, operator or credential is sent. | CVE records for that vendor/product |
+| `https://vulnerability.circl.lu/api/vulnerability/` | `vendor`, `product`, `per_page=25` and `page` query parameters (paginated, max 200 records per lookup) derived from a parsed service banner / `Server` header. The banner **version is not sent**; version matching happens locally against the returned records. No target address, hostname, operator or credential is sent. | CVE records for that vendor/product |
 | `https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json` | Nothing target-specific: a plain catalog download, no parameters. | CISA Known Exploited Vulnerabilities catalog |
 | `https://api.first.org/data/v1/epss` | `cve=` with the comma-separated CVE IDs that matched. No target data. | FIRST EPSS scores for those CVEs |
 

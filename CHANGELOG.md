@@ -7,6 +7,25 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
 
 ## [Unreleased]
 
+## [3.4.1] - 2026-12-14
+
+Patch release: the three remaining multi-model audit decisions
+(rows 29/37/6), taken at the recommended defaults.
+
+### Changed
+- **CGNAT is no longer internal (row 29, behavior change).**
+  `100.64.0.0/10` removed from internal ranges: it is ISP shared
+  address space, so scanning it now requires
+  `--i-have-authorization`, like public space.
+- **`--concurrency` flag (row 37).** Maximum concurrent port-scan
+  connections, default 200 (unchanged), still clamped to the
+  process file-descriptor budget. `--rate` default stays 0
+  (unlimited), documented as bounded by concurrency/timeouts.
+- **CIRCL pagination (row 6).** Online lookups fetch pages of 25
+  (`page`/`per_page`) up to a 200-record cap (was 25); hitting the
+  cap states the truncation limitation. Extra pages acquire the
+  shared `--rate` limiter and count as calls.
+
 ## [3.4.0] - 2026-12-14
 
 Minor release (multi-model audit, Phases C+D): collector/local-data
