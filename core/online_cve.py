@@ -62,6 +62,20 @@ VENDOR_HINTS: Dict[str, Tuple[str, str]] = {
     "mysql": ("oracle", "mysql"),
 }
 
+#: Row 5: only known products are ever queried. A hostile banner
+#: ("HTTP/1.1 ...") must not turn into CIRCL quota burn / vendor
+#: strings leaving the host for arbitrary parsed tokens.
+KNOWN_PRODUCTS = frozenset(VENDOR_HINTS) | frozenset({
+    "realvnc", "lighttpd", "tomcat", "jetty", "mariadb", "postgresql",
+    "redis", "mongodb", "elasticsearch", "memcached", "docker",
+    "kubernetes", "grafana", "jenkins", "gitlab", "wordpress",
+    "drupal", "joomla", "php", "python", "node.js", "nodejs",
+    "microsoft-iis", "iis", "dropbear", "proftpd", "pure-ftpd",
+    "sendmail", "dovecot", "bind", "isc-bind", "squid", "haproxy",
+})
+#: Distinct banner lookups per scan (stats dict); empty results count.
+MAX_DISTINCT_LOOKUPS = 50
+
 #: Seconds before a lookup is abandoned; the scan must not stall on the network.
 LOOKUP_TIMEOUT = 10.0
 
@@ -142,6 +156,10 @@ def parse_banner(banner: str) -> Optional[Tuple[str, str]]:
                 _banner_version(match.group(2), match.group(3)))
 
     return None
+
+
+def _queryable(product: str) -> bool:
+    return product.lower() in KNOWN_PRODUCTS
 
 
 def banner_key(product: str, version: str) -> str:
@@ -462,6 +480,11 @@ def truncation_limitation(
     scan limitations so HTML/JSON/SARIF never claim the online CVE
     results are complete when the record cap may have hidden more.
     """
+    if stats and stats.get("lookup_cap_hit") and not stats.get("cap_hit"):
+        return (
+            f"Online CVE lookup hit the {MAX_DISTINCT_LOOKUPS} distinct-"
+            "banner cap; additional banners were not queried, so online "
+            "CVE results are not complete.")
     if not stats or not stats.get("cap_hit"):
         return None
     limit = stats.get("cap_limit") or MAX_RESULTS
@@ -532,6 +555,9 @@ async def lookup_online_cves(
     if not parsed:
         return []
     product, version = parsed
+    if not _queryable(product):
+        logger.debug(f"Online lookup skipped for unknown product {product!r}")
+        return []
     vendor, product_id = VENDOR_HINTS.get(product, (product, product))
 
     if rate_limiter is not None:
@@ -699,9 +725,17 @@ async def lookup_with_cache(
     if not parsed:
         return []
 
+    if not _queryable(parsed[0]):
+        return []
     key = banner_key(*parsed)
     if stats is not None:
         stats.setdefault("source_status", {})
+        seen = stats.setdefault("_distinct_lookup_keys", set())
+        if key not in seen:
+            if len(seen) >= MAX_DISTINCT_LOOKUPS:
+                stats["lookup_cap_hit"] = 1
+                return []
+            seen.add(key)
 
     async def _leader():
         findings = await _lookup_with_cache_once(

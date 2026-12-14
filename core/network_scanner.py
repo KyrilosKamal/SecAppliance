@@ -375,7 +375,8 @@ class NetworkScanner:
     async def _get_session(self) -> aiohttp.ClientSession:
         """Return the shared HTTP session, creating it on first use."""
         if self.session is None or self.session.closed:
-            self.session = aiohttp.ClientSession()
+            self.session = aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=30, connect=10))
         return self.session
 
     async def close(self) -> None:
