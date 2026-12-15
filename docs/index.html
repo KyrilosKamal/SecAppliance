@@ -6,8 +6,8 @@
 <title>SecAppliance — Privacy-First Network Security Scanner</title>
 <meta name="description" content="SecAppliance is an open-source asynchronous network security scanner for authorized vulnerability assessment. Privacy-first: zero external calls by default, online CVE/KEV/EPSS enrichment only with --online. HTML, JSON and SARIF reports.">
 <meta property="og:type" content="website">
-<meta property="og:title" content="SecAppliance v3.4.1 — Privacy-First Network Security Scanner">
-<meta property="og:description" content="Open-source network scanner for authorized vulnerability assessment. Zero external calls by default; HTML/JSON/SARIF reports; 1104 tests; Linux, Windows and macOS CI.">
+<meta property="og:title" content="SecAppliance v3.4.2 — Privacy-First Network Security Scanner">
+<meta property="og:description" content="Open-source network scanner for authorized vulnerability assessment. Zero external calls by default; HTML/JSON/SARIF reports; 1114 tests; Linux, Windows and macOS CI.">
 <meta property="og:url" content="https://kyriloskamal.github.io/SecAppliance/">
 <meta property="og:image" content="https://kyriloskamal.github.io/SecAppliance/report-screenshot.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -161,15 +161,15 @@ footer{border-top:1px solid var(--border);padding:40px 0 48px;color:var(--muted)
       configuration, maps services to known CVEs, and produces executive reports —
       for authorized vulnerability assessment in labs and production networks you own.</p>
       <ul class="badges">
-        <li><strong>v3.4.1</strong> stable</li>
+        <li><strong>v3.4.2</strong> stable</li>
         <li>MIT license</li>
         <li>Python 3.11+</li>
-        <li><strong>1104</strong> tests</li>
+        <li><strong>1114</strong> tests</li>
         <li>Linux · Windows · macOS CI</li>
       </ul>
       <div class="cta">
         <a class="btn primary" href="https://github.com/KyrilosKamal/SecAppliance">View on GitHub</a>
-        <a class="btn" href="https://github.com/KyrilosKamal/SecAppliance/releases/tag/v3.4.1">Latest release</a>
+        <a class="btn" href="https://github.com/KyrilosKamal/SecAppliance/releases/tag/v3.4.2">Latest release</a>
         <a class="btn" href="sample-report.html">Sample report</a>
       </div>
     </div>
@@ -267,7 +267,7 @@ footer{border-top:1px solid var(--border);padding:40px 0 48px;color:var(--muted)
 <section>
   <div class="wrap">
     <div class="stats">
-      <div class="stat"><span class="n">1104</span><span class="l">offline tests</span></div>
+      <div class="stat"><span class="n">1114</span><span class="l">offline tests</span></div>
       <div class="stat"><span class="n">3 OS</span><span class="l">Linux · Windows · macOS CI</span></div>
       <div class="stat"><span class="n">0</span><span class="l">external calls by default</span></div>
       <div class="stat"><span class="n">MIT</span><span class="l">open-source license</span></div>
@@ -297,7 +297,7 @@ python --version    <span class="c"># Windows</span></code></pre>
 
       <li>
         <h3>Pick one install method</h3>
-        <p>All three install the same v3.4.1 release and give you the
+        <p>All three install the same v3.4.2 release and give you the
         <code>secappliance</code> command.</p>
         <div class="options">
           <div class="option">
@@ -306,8 +306,8 @@ python --version    <span class="c"># Windows</span></code></pre>
             own isolated environment and puts the command on your PATH. If
             you don't have pipx yet, install it from the pipx site first.</p>
             <div class="codeblock">
-              <button class="copy" type="button" data-copy="pipx install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.4.1">Copy</button>
-              <pre><code>pipx install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.4.1</code></pre>
+              <button class="copy" type="button" data-copy="pipx install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.4.2">Copy</button>
+              <pre><code>pipx install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.4.2</code></pre>
             </div>
           </div>
           <div class="option">
@@ -315,11 +315,11 @@ python --version    <span class="c"># Windows</span></code></pre>
             <p>Create and activate a virtual environment, then install into
             it:</p>
             <div class="codeblock">
-              <button class="copy" type="button" data-copy="python3 -m venv .venv&#10;source .venv/bin/activate&#10;pip install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.4.1">Copy</button>
+              <button class="copy" type="button" data-copy="python3 -m venv .venv&#10;source .venv/bin/activate&#10;pip install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.4.2">Copy</button>
               <pre><code>python3 -m venv .venv
 source .venv/bin/activate   <span class="c"># Linux / macOS</span>
 <span class="c"># Windows: .venv\Scripts\activate</span>
-pip install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.4.1</code></pre>
+pip install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.4.2</code></pre>
             </div>
           </div>
           <div class="option">
@@ -344,10 +344,10 @@ pip install .</code></pre>
 
       <li>
         <h3>Verify the installation</h3>
-        <p>The version command should print <code>SecAppliance 3.4.1</code>:</p>
+        <p>The version command should print <code>SecAppliance 3.4.2</code>:</p>
         <div class="codeblock">
           <button class="copy" type="button" data-copy="secappliance --version">Copy</button>
-          <pre><code>secappliance --version   <span class="c"># SecAppliance 3.4.1</span>
+          <pre><code>secappliance --version   <span class="c"># SecAppliance 3.4.2</span>
 secappliance --help      <span class="c"># all options</span></code></pre>
         </div>
       </li>
@@ -425,11 +425,11 @@ secappliance -t 192.168.1.10 \
 
 <footer>
   <div class="wrap foot">
-    <span>SecAppliance v3.4.1 · MIT License</span>
+    <span>SecAppliance v3.4.2 · MIT License</span>
     <span>Built by <a href="https://kyriloskamal.github.io/KyrilosKamal/">Kyrillos Kamal</a></span>
     <span class="spacer"></span>
     <a href="https://github.com/KyrilosKamal/SecAppliance">GitHub</a>
-    <a href="https://github.com/KyrilosKamal/SecAppliance/releases/tag/v3.4.1">Release v3.4.1</a>
+    <a href="https://github.com/KyrilosKamal/SecAppliance/releases/tag/v3.4.2">Release v3.4.2</a>
     <a href="sample-report.html">Sample report</a>
   </div>
 </footer>

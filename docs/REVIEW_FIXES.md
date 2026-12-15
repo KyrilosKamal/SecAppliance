@@ -2174,3 +2174,24 @@ rate-limited + counted, cap states truncation limitation.
 Tests: tests/test_decisions_v341.py (5, red pre-fix: CGNAT incl.
 mapped form, flag help/validation, pagination 60, cap 200/8 pages,
 short page); test_scope CGNAT expectation flipped to False.
+
+## v3.4.2 — v3.4.1 re-audit patch (2026-12-15)
+
+Three re-audits of v3.4.1 (ChatGPT/Claude/DeepSeek), 39 claims
+verified claim-by-claim, no Critical/High. Confirmed patch items:
+R1 EPERM/EACCES moved out of _CLOSED_ERRNOS to not-tested partial
+(scan_port + discovery probe; EINVAL stays closed); SEC-01 explicit
+SSH banner/auth/channel timeouts (15/30/15, was Paramiko 3600 s
+channel default); R2 pinned_connect per-attempt floor 2 s with
+overall cap timeout+floor; R3 CIRCL timeout per page, later-page
+timeout keeps gathered records + truncation limitation, first-page
+timeout stays outage; R5 bidi/zero-width log escaping; R8 stats
+annotation Dict[str, Any]; R9 IPv6-loopback/root test skips.
+Row 13 autoescape regression test already existed
+(test_report_generator/test_scan_limitations), not duplicated.
+Decision-gated rows (Windows ACL, ruleset approvals, metadata
+literals, rate default) excluded.
+Tests: tests/test_reaudit_v342.py (11, red pre-fix).
+Verification: 1114 passed, 1 skipped, 90.08% coverage (gate 89),
+ruff/mypy clean, --version 3.4.2, loopback all-format smoke with
+--fail-on critical exit 0.
