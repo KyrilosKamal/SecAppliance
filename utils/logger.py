@@ -57,6 +57,10 @@ def sanitize_log_value(value) -> str:
             out.append(char)
         elif code < 0x20 or 0x7F <= code <= 0x9F:
             out.append(f"\\x{code:02x}")
+        elif (0x200B <= code <= 0x200F or 0x202A <= code <= 0x202E
+              or 0x2066 <= code <= 0x2069 or code == 0xFEFF):
+            # R5: bidi/zero-width can reorder or hide log text.
+            out.append(f"\\u{code:04x}")
         else:
             out.append(char)
     return "".join(out)

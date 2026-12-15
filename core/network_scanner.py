@@ -104,10 +104,15 @@ _RESOURCE_ERRNOS = frozenset({
 })
 
 #: errnos that legitimately mean closed/filtered for this attempt.
+#: EINVAL stays closed (bad address family for the target, not policy).
 _CLOSED_ERRNOS = _UNREACHABLE_ERRNOS | frozenset({
     errno.ECONNREFUSED, errno.ECONNRESET, errno.ECONNABORTED,
-    errno.EACCES, errno.EPERM, errno.EINVAL,
+    errno.EINVAL,
 })
+
+#: R1 (v3.4.2): local firewall/EDR/VPN policy blocked the connect;
+#: the port was never tested, so it is partial, never silent closed.
+_POLICY_ERRNOS = frozenset({errno.EACCES, errno.EPERM})
 
 
 def _fd_clamped_concurrency(requested: int) -> int:
@@ -440,13 +445,15 @@ class NetworkScanner:
         except OSError as e:
             if e.errno in _UNREACHABLE_ERRNOS:
                 logger.debug(f"{format_target(ip, port)} unreachable ({e})")
-            elif e.errno in _RESOURCE_ERRNOS:
-                # Row 4: discovery could not test this port; the host
-                # must not read as dead-and-clean.
+            elif e.errno in _RESOURCE_ERRNOS or e.errno in _POLICY_ERRNOS:
+                # Row 4/R1: discovery could not test this port; the
+                # host must not read as dead-and-clean.
+                kind = ("local resource exhaustion"
+                        if e.errno in _RESOURCE_ERRNOS
+                        else "local policy block")
                 self._record_port_failure(
                     ip, port,
-                    f"discovery probe hit local resource exhaustion "
-                    f"({e.strerror or e})")
+                    f"discovery probe hit {kind} ({e.strerror or e})")
             return False
         except asyncio.CancelledError:
             raise

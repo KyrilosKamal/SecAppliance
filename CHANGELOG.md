@@ -7,6 +7,32 @@ how each change was verified) is in [docs/REVIEW_FIXES.md](docs/REVIEW_FIXES.md)
 
 ## [Unreleased]
 
+## [3.4.2] - 2026-12-15
+
+Patch release: confirmed items from three independent re-audits of
+v3.4.1 (ChatGPT/Claude/DeepSeek, 39 claims verified claim-by-claim;
+no Critical/High). Decision-gated items are not in this patch.
+
+### Fixed
+- **Local-policy port blocks are not "closed" (R1).** `EPERM`/`EACCES`
+  (local firewall/EDR/VPN policy) now record not-tested partial
+  coverage with a limitation, like resource exhaustion. `EINVAL`
+  stays closed.
+- **Explicit SSH timeouts (SEC-01).** `banner_timeout=15`,
+  `auth_timeout=30`, `channel_timeout=15` passed explicitly; a
+  stalled channel-open no longer sits on Paramiko's 3600 s default.
+- **TLS per-address floor (R2).** Pinned-connect attempts get at
+  least 2 s each (was budget/addresses, e.g. 0.38 s at 8 records),
+  with an overall cap of budget + floor.
+- **CIRCL per-page timeout (R3).** Timeout applies per page, not
+  over all pages plus rate waits; a later-page timeout keeps
+  gathered records and states the truncation limitation.
+  First-page timeout remains an outage.
+- **Log sanitizer bidi/zero-width (R5).** U+200B-200F, U+202A-202E,
+  U+2066-2069 and U+FEFF are escaped in log values.
+- Stats annotation widened to `Dict[str, Any]` (R8); IPv6/root
+  test skips for contributor environments (R9).
+
 ## [3.4.1] - 2026-12-14
 
 Patch release: the three remaining multi-model audit decisions
