@@ -41,7 +41,7 @@ from core.report_generator import HTMLReportGenerator, gate_count_at_or_above
 from utils.logger import attach_file_handler, logger
 
 #: Single source of truth for the release version (also printed by --version).
-__version__ = "3.4.1"
+__version__ = "3.4.2"
 
 
 class AuthType(str, Enum):

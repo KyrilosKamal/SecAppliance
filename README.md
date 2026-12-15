@@ -142,15 +142,15 @@ SecAppliance is not on PyPI yet, so install it straight from GitHub.
 the `secappliance` command on your PATH:
 
 ```bash
-pipx install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.4.1
-secappliance --version   # SecAppliance 3.4.1
+pipx install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.4.2
+secappliance --version   # SecAppliance 3.4.2
 ```
 
 Or, inside a virtual environment you manage yourself:
 
 ```bash
-pip install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.4.1
-secappliance --version   # SecAppliance 3.4.1
+pip install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.4.2
+secappliance --version   # SecAppliance 3.4.2
 ```
 
 ### Option B: clone and run from source (for development)
@@ -597,7 +597,7 @@ SecAppliance/
 ├── utils/                       # Logger, network utilities, scope,
 │                                # rate limiting
 │
-├── tests/                       # Offline pytest suite (1104 tests)
+├── tests/                       # Offline pytest suite (1114 tests)
 │
 ├── docs/
 │   ├── REVIEW_FIXES.md          # Engineering log
@@ -633,7 +633,7 @@ pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest -q
 ```
 
-The test suite contains 1104 tests and runs offline without requiring a live network.
+The test suite contains 1114 tests and runs offline without requiring a live network.
 
 ### Smoke Tests
 
@@ -666,7 +666,14 @@ For development guidelines and verification details, see:
 
 See [CHANGELOG.md](CHANGELOG.md) for the complete release history.
 
-**Latest documented release: 3.4.1**
+**Latest documented release: 3.4.2**
+
+Version 3.4.2 (v3.4.1 re-audit patch): local-policy port blocks
+(`EPERM`/`EACCES`) are not-tested partial, never silent closed;
+explicit SSH banner/auth/channel timeouts; TLS per-address 2 s
+floor; CIRCL per-page timeout keeping gathered records; bidi/
+zero-width log escaping. See
+[docs/release-notes-v3.4.2.md](docs/release-notes-v3.4.2.md).
 
 Version 3.4.1 (multi-model audit decisions, rows 29/37/6): CGNAT
 `100.64.0.0/10` is no longer internal — scanning it needs
