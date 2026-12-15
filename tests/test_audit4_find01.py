@@ -14,14 +14,19 @@ generated in the pytest workdir.
 import json
 import sqlite3
 
+import pytest
+
 from aiohttp import web
 
 import core.web_scanner as ws
 from core.database import SCHEMA_VERSION, DatabaseManager
 from core.report_generator import HTMLReportGenerator
-from tests.helpers import open_db, run
+from tests.helpers import ipv6_loopback_available, open_db, run
 from tests.test_audit_phase_i import (
     _ScriptedResolver, _app, _serve, _server_context, _write_cert)
+
+pytestmark = pytest.mark.skipif(
+    not ipv6_loopback_available(), reason="no IPv6 loopback (::1)")
 
 
 async def _serve_v6(app, ssl_context):

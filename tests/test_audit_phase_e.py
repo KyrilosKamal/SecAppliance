@@ -628,6 +628,9 @@ def test_db01_backup_failure_aborts_migration(workdir, monkeypatch):
 @pytest.mark.skipif(os.name == "nt",
                     reason="chmod does not make directories unwritable on Windows; "
                            "backup-failure abort is covered by the mocked test")
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0,
+    reason="root ignores directory write permissions")
 def test_db01_readonly_backup_path_aborts_migration(workdir, monkeypatch):
     db_path = workdir / "legacy.db"
     _make_legacy_db(db_path)

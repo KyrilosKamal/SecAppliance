@@ -11,16 +11,21 @@ import json
 import sqlite3
 import ssl
 
+import pytest
+
 from aiohttp import web
 
 import core.tls_scanner as tls_scanner
 import core.web_scanner as ws
 from core.database import SCHEMA_VERSION, DatabaseManager
 from core.report_generator import HTMLReportGenerator
-from tests.helpers import open_db, run
+from tests.helpers import ipv6_loopback_available, open_db, run
 from tests.test_audit4_find01 import _serve_v6
 from tests.test_audit_phase_i import (
     _ScriptedResolver, _app, _serve, _server_context, _write_cert)
+
+_requires_v6 = pytest.mark.skipif(
+    not ipv6_loopback_available(), reason="no IPv6 loopback (::1)")
 
 
 async def _plain_server():
@@ -55,6 +60,7 @@ def test_find02_http_ipv4_first_refuses_second_is_peer(workdir):
     assert all(f["target_host"] == "app.example.test" for f in findings)
 
 
+@_requires_v6
 def test_find02_http_ipv6_fallback_peer(workdir, monkeypatch):
     # Real HTTP over ::1 records the ::1 peer; the v6 fallback itself
     # (first address refuses, second answers) is exercised at the
@@ -265,6 +271,7 @@ def test_find02_redirect_multi_address_and_reports(workdir):
     assert "127.0.0.2" not in html
 
 
+@_requires_v6
 def test_find02_different_peers_keep_separate_findings(workdir):
     cert = _write_cert(workdir, "a", sans=("app.example.test",),
                        days_after=-1)
