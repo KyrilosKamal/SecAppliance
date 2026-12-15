@@ -47,6 +47,6 @@ lookup remains opt-in (`--online`, since v3.0.0).
 
 ## Verification
 
-- 1114 passed, 1 skipped; 90.08% line coverage (gate 89%).
+- 1115 passed, 1 skipped; 90.08% line coverage (gate 89%).
 - CI: Ubuntu (Python 3.11-3.13), Windows, macOS, packaging,
   quality (ruff, mypy, pip-audit, coverage gate).
