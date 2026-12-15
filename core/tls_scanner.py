@@ -468,21 +468,33 @@ async def pinned_connect(host, port, context, addresses, timeout=None):
     # serving address is tried. R2 (v3.4.2): floor each attempt at
     # 2 s (3 s/8 = 0.38 s was spurious not-assessed), overall cap
     # timeout + floor so many addresses cannot stretch unboundedly.
+    # But callers may wrap us in wait_for(timeout), so while addresses
+    # remain, cap an attempt to leave at least one equal share of the
+    # caller's budget for them (timeout=2, 2 addresses: first gets
+    # 1 s, not the 2 s floor, or the walk never reaches the second).
     if timeout:
         floor = min(2.0, timeout)
-        per_attempt = max(floor, timeout / len(addresses))
-        deadline = asyncio.get_running_loop().time() + timeout + floor
+        share = timeout / len(addresses)
+        per_attempt = max(floor, share)
+        start = asyncio.get_running_loop().time()
+        deadline = start + timeout + floor
     else:
         per_attempt = None
         deadline = None
     last_error = None
-    for address in addresses:
+    for index, address in enumerate(addresses):
         attempt_timeout = per_attempt
         if deadline is not None:
-            remaining = deadline - asyncio.get_running_loop().time()
+            now = asyncio.get_running_loop().time()
+            remaining = deadline - now
             if remaining <= 0 and last_error is not None:
                 break
             attempt_timeout = min(per_attempt, max(remaining, 0.01))
+            if index < len(addresses) - 1:
+                budget_left = start + timeout - now
+                attempt_timeout = min(
+                    attempt_timeout,
+                    max(share, budget_left - share))
         try:
             return await asyncio.wait_for(
                 asyncio.open_connection(
