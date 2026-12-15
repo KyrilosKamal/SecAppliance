@@ -60,6 +60,9 @@ def test_sec01_ssh_explicit_timeouts(monkeypatch):
         def load_system_host_keys(self):
             pass
 
+        def load_host_keys(self, path):
+            pass
+
         def connect(self, target, **kw):
             seen.update(kw)
 
@@ -122,6 +125,37 @@ def test_r2_tls_floor_multi_address(monkeypatch):
     assert timeouts and timeouts[0] >= 2.0, timeouts
     # overall cap: total budget bounded, later attempts shrink/stop
     assert sum(timeouts) <= 3.0 + 2.0 + 0.01 or len(timeouts) < 8
+
+
+def test_r2_tls_slow_first_address_reserves_for_second(monkeypatch):
+    # PR46 CI (Win/mac): timeout=2, first address hangs, second
+    # serves, caller wraps in wait_for(2) — the 2 s floor must not
+    # let the first attempt eat the whole budget.
+    timeouts = []
+    clock = {"now": 1000.0}
+
+    class FakeLoop:
+        def time(self):
+            return clock["now"]
+
+    async def hanging_then_ok(coro, timeout=None):
+        timeouts.append(timeout)
+        clock["now"] += timeout
+        coro.close()
+        if len(timeouts) == 1:
+            raise asyncio.TimeoutError()
+        return ("reader", "writer")
+
+    monkeypatch.setattr(asyncio, "wait_for", hanging_then_ok)
+    monkeypatch.setattr(asyncio, "get_running_loop", lambda: FakeLoop())
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    result = run(tls_scanner.pinned_connect(
+        "app.example.test", 443, context,
+        ["127.0.0.2", "127.0.0.1"], timeout=2.0))
+    assert result == ("reader", "writer")
+    assert timeouts[0] <= 1.0, timeouts
 
 
 def test_r2_tls_single_address_unchanged(monkeypatch):
