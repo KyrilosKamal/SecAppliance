@@ -465,16 +465,30 @@ async def pinned_connect(host, port, context, addresses, timeout=None):
     # Split the caller's budget across the validated set: a first
     # address that hangs (not just refuses — e.g. a non-local 127.0.0.2
     # on macOS/Windows) must not eat the whole timeout before the
-    # serving address is tried.
-    per_attempt = (timeout / len(addresses)) if timeout else None
+    # serving address is tried. R2 (v3.4.2): floor each attempt at
+    # 2 s (3 s/8 = 0.38 s was spurious not-assessed), overall cap
+    # timeout + floor so many addresses cannot stretch unboundedly.
+    if timeout:
+        floor = min(2.0, timeout)
+        per_attempt = max(floor, timeout / len(addresses))
+        deadline = asyncio.get_running_loop().time() + timeout + floor
+    else:
+        per_attempt = None
+        deadline = None
     last_error = None
     for address in addresses:
+        attempt_timeout = per_attempt
+        if deadline is not None:
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0 and last_error is not None:
+                break
+            attempt_timeout = min(per_attempt, max(remaining, 0.01))
         try:
             return await asyncio.wait_for(
                 asyncio.open_connection(
                     address, port, ssl=context,
                     server_hostname=server_hostname),
-                timeout=per_attempt)
+                timeout=attempt_timeout)
         except asyncio.CancelledError:
             raise
         except Exception as exc:

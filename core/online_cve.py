@@ -461,13 +461,13 @@ def _extract_finding(record: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _bump(stats: Optional[Dict[str, int]], key: str) -> None:
+def _bump(stats: Optional[Dict[str, Any]], key: str) -> None:
     """Increment one counter in an optional stats dict."""
     if stats is not None:
         stats[key] = stats.get(key, 0) + 1
 
 
-def _record_cap(stats: Optional[Dict[str, int]], limit: int) -> None:
+def _record_cap(stats: Optional[Dict[str, Any]], limit: int) -> None:
     """Mark a lookup as truncated at ``limit`` records/findings."""
     if stats is not None:
         stats["cap_hit"] = 1
@@ -475,7 +475,7 @@ def _record_cap(stats: Optional[Dict[str, int]], limit: int) -> None:
 
 
 def truncation_limitation(
-        stats: Optional[Dict[str, int]]) -> Optional[str]:
+        stats: Optional[Dict[str, Any]]) -> Optional[str]:
     """Scan-limitation note for a capped online lookup (CVE-03).
 
     Returns None when no cap was hit. Callers add the note to the
@@ -518,7 +518,7 @@ async def _fetch_page(session, vendor, product, page, stats):
 
 
 async def _fetch_records(session: aiohttp.ClientSession, vendor: str, product: str,
-                         stats: Optional[Dict[str, int]] = None,
+                         stats: Optional[Dict[str, Any]] = None,
                          rate_limiter: Any = None) -> List[Any]:
     """Fetch CIRCL pages (25/page) up to MAX_RESULTS records (row 6).
 
@@ -535,7 +535,21 @@ async def _fetch_records(session: aiohttp.ClientSession, vendor: str, product: s
                 await rate_limiter.acquire()
             if stats is not None:
                 stats["calls"] = stats.get("calls", 0) + 1
-        chunk = await _fetch_page(session, vendor, product, page, stats)
+        try:
+            # R3 (v3.4.2): timeout is per page, not over all pages +
+            # rate waits; a later-page timeout keeps gathered records
+            # (truncation stated), first-page timeout stays outage.
+            chunk = await asyncio.wait_for(
+                _fetch_page(session, vendor, product, page, stats),
+                timeout=LOOKUP_TIMEOUT)
+        except asyncio.TimeoutError:
+            if not records:
+                raise
+            logger.warning(
+                f"CIRCL page {page} for {vendor}/{product} timed out; "
+                f"keeping {len(records)} gathered record(s)")
+            _record_cap(stats, len(records))
+            break
         if chunk is None:
             break
         records.extend(chunk)
@@ -598,10 +612,9 @@ async def lookup_online_cves(
         _source(SOURCE_UNAVAILABLE)
 
     try:
-        records = await asyncio.wait_for(
-            _fetch_records(session, vendor, product_id, stats=stats,
-                           rate_limiter=rate_limiter), timeout=LOOKUP_TIMEOUT
-        )
+        records = await _fetch_records(
+            session, vendor, product_id, stats=stats,
+            rate_limiter=rate_limiter)
     except asyncio.TimeoutError:
         logger.warning(f"CIRCL lookup for {banner_key(product, version)} timed out")
         _fail()

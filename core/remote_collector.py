@@ -409,11 +409,13 @@ class RemoteCollector:
                 ssh.connect(target_ip, username=username,
                             key_filename=key_file, passphrase=passphrase,
                             look_for_keys=False, allow_agent=False,
-                            timeout=10)
+                            timeout=10, banner_timeout=15,
+                            auth_timeout=30, channel_timeout=15)
             else:
                 ssh.connect(target_ip, username=username, password=password,
                             look_for_keys=False, allow_agent=False,
-                            timeout=10)
+                            timeout=10, banner_timeout=15,
+                            auth_timeout=30, channel_timeout=15)
 
             status, output, stderr, truncated = self._run_ssh_command(ssh, "ss -tunp")
             if truncated:
