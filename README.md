@@ -597,7 +597,7 @@ SecAppliance/
 ├── utils/                       # Logger, network utilities, scope,
 │                                # rate limiting
 │
-├── tests/                       # Offline pytest suite (1114 tests)
+├── tests/                       # Offline pytest suite (1115 tests)
 │
 ├── docs/
 │   ├── REVIEW_FIXES.md          # Engineering log
@@ -633,7 +633,7 @@ pip install -r requirements.txt -r requirements-dev.txt
 python -m pytest -q
 ```
 
-The test suite contains 1114 tests and runs offline without requiring a live network.
+The test suite contains 1115 tests and runs offline without requiring a live network.
 
 ### Smoke Tests
 
