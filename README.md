@@ -153,7 +153,18 @@ pip install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.4.2
 secappliance --version   # SecAppliance 3.4.2
 ```
 
-### Option B: clone and run from source (for development)
+### Option B: Docker
+
+```bash
+docker build -t secappliance .
+docker run --rm secappliance --help
+docker run --rm --network host secappliance --target 192.168.1.0/24
+```
+
+Reports are written inside the container; mount a volume to keep them:
+`docker run --rm -v "$PWD/reports:/app/reports" --network host secappliance --target 192.168.1.0/24`
+
+### Option C: clone and run from source (for development)
 
 SecAppliance **must run inside a virtual environment**.
 
