@@ -21,6 +21,8 @@ pub struct CertInfo {
     pub key_bits: u32,
     pub signature_algorithm: String,
     pub san: Vec<String>,
+    /// SAN extension present (even if it holds no DNS/IP entries).
+    pub san_present: bool,
     pub hostname_match: bool,
     /// Chain validation vs Mozilla roots; None = could not verify.
     pub chain_trusted: Option<bool>,
@@ -107,6 +109,13 @@ fn parse_cert(der: &[u8], server_name: &str, now_unix: i64) -> Option<CertInfo> 
         cert.validity().not_after.timestamp(),
     );
     let mut san = Vec::new();
+    // SAN presence is tracked separately: a present-but-unusable (or
+    // malformed) SAN extension must never trigger CN fallback.
+    let (san_present, san_malformed) = match cert.subject_alternative_name() {
+        Ok(Some(_)) => (true, false),
+        Ok(None) => (false, false),
+        Err(_) => (true, true),
+    };
     if let Ok(Some(ext)) = cert.subject_alternative_name() {
         for name in &ext.value.general_names {
             use x509_parser::extensions::GeneralName;
@@ -141,7 +150,8 @@ fn parse_cert(der: &[u8], server_name: &str, now_unix: i64) -> Option<CertInfo> 
         .next()
         .and_then(|a| a.as_str().ok())
         .map(|v| v.to_string());
-    let hostname_match = hostname_matches(&san, cn.as_deref(), server_name);
+    let hostname_match =
+        !san_malformed && hostname_matches(san_present, &san, cn.as_deref(), server_name);
     Some(CertInfo {
         self_signed: subject == issuer,
         subject,
@@ -153,6 +163,7 @@ fn parse_cert(der: &[u8], server_name: &str, now_unix: i64) -> Option<CertInfo> 
         key_bits,
         signature_algorithm: alg,
         san,
+        san_present,
         hostname_match,
         chain_trusted: None,
         revocation_checked: false,
@@ -160,8 +171,15 @@ fn parse_cert(der: &[u8], server_name: &str, now_unix: i64) -> Option<CertInfo> 
 }
 
 /// Standards-compliant identity check: SAN primary, single-label wildcard,
-/// case-insensitive, trailing dot ignored, IP SAN exact, CN only if no SAN.
-pub fn hostname_matches(san: &[String], cn: Option<&str>, server_name: &str) -> bool {
+/// case-insensitive, trailing dot ignored, IP SAN exact. CN fallback only
+/// when the SAN extension is absent (`san_present == false`), never when it
+/// exists but holds no DNS/IP entries.
+pub fn hostname_matches(
+    san_present: bool,
+    san: &[String],
+    cn: Option<&str>,
+    server_name: &str,
+) -> bool {
     let name = server_name
         .trim()
         .trim_end_matches('.')
@@ -169,10 +187,10 @@ pub fn hostname_matches(san: &[String], cn: Option<&str>, server_name: &str) -> 
     if name.is_empty() {
         return false;
     }
-    let candidates: Vec<&str> = if san.is_empty() {
-        cn.into_iter().collect()
-    } else {
+    let candidates: Vec<&str> = if san_present {
         san.iter().map(|s| s.as_str()).collect()
+    } else {
+        cn.into_iter().collect()
     };
     candidates.iter().any(|raw| {
         let pat = raw.trim().trim_end_matches('.').to_ascii_lowercase();
@@ -200,9 +218,18 @@ pub fn hostname_matches(san: &[String], cn: Option<&str>, server_name: &str) -> 
 /// Validate chain against Mozilla roots via rustls WebPKI verifier.
 /// None = verifier unavailable; Some(false) = untrusted/invalid chain.
 fn validate_chain(end: &[u8], intermediates: &[Vec<u8>], server_name: &str) -> Option<bool> {
-    use rustls::client::danger::ServerCertVerifier;
     let mut roots = rustls::RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    validate_chain_with_roots(end, intermediates, server_name, roots)
+}
+
+fn validate_chain_with_roots(
+    end: &[u8],
+    intermediates: &[Vec<u8>],
+    server_name: &str,
+    roots: rustls::RootCertStore,
+) -> Option<bool> {
+    use rustls::client::danger::ServerCertVerifier;
     #[allow(deprecated)]
     let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
         Arc::new(roots),
@@ -280,6 +307,12 @@ fn openssl_available() -> bool {
         .unwrap_or(false)
 }
 
+/// True only when in validity period, hostname matches, and chain trusted.
+/// Handshake success alone never implies validity.
+pub fn cert_is_valid(c: &CertInfo) -> bool {
+    !c.expired && !c.not_yet_valid && c.hostname_match && c.chain_trusted == Some(true)
+}
+
 pub async fn probe_tls(
     host: &str,
     port: u16,
@@ -347,9 +380,7 @@ pub async fn probe_tls(
     if cert.is_some() {
         notes.push("Certificate revocation not checked (unsupported).".into());
     }
-    let certificate_valid = cert.as_ref().map(|c| {
-        !c.expired && !c.not_yet_valid && c.hostname_match && c.chain_trusted == Some(true)
-    });
+    let certificate_valid = cert.as_ref().map(cert_is_valid);
 
     // Protocol / cipher probing (openssl when present).
     let mut protocols: HashMap<String, String> = HashMap::new();
@@ -517,23 +548,35 @@ mod tests {
             "*.example.com".into(),
             "10.0.0.1".into(),
         ];
-        assert!(hostname_matches(&san, None, "example.com"));
-        assert!(hostname_matches(&san, None, "EXAMPLE.COM."));
-        assert!(hostname_matches(&san, None, "a.example.com"));
-        assert!(!hostname_matches(&san, None, "a.b.example.com"));
-        assert!(!hostname_matches(&san, None, "badexample.com"));
-        assert!(!hostname_matches(&san, None, "example.com.evil.com"));
-        assert!(hostname_matches(&san, None, "10.0.0.1"));
-        assert!(!hostname_matches(&san, None, "10.0.0.2"));
-        assert!(!hostname_matches(&[], None, "example.com"));
-        assert!(hostname_matches(&[], Some("example.com"), "example.com"));
-        assert!(!hostname_matches(&san, Some("other.com"), "other.com")); // SAN present: no CN
+        assert!(hostname_matches(true, &san, None, "example.com"));
+        assert!(hostname_matches(true, &san, None, "EXAMPLE.COM."));
+        assert!(hostname_matches(true, &san, None, "a.example.com"));
+        assert!(!hostname_matches(true, &san, None, "a.b.example.com"));
+        assert!(!hostname_matches(true, &san, None, "badexample.com"));
+        assert!(!hostname_matches(true, &san, None, "example.com.evil.com"));
+        assert!(hostname_matches(true, &san, None, "10.0.0.1"));
+        assert!(!hostname_matches(true, &san, None, "10.0.0.2"));
+        assert!(!hostname_matches(false, &[], None, "example.com"));
+        assert!(hostname_matches(
+            false,
+            &[],
+            Some("example.com"),
+            "example.com"
+        ));
         assert!(!hostname_matches(
+            true,
+            &san,
+            Some("other.com"),
+            "other.com"
+        )); // SAN present: no CN
+        assert!(!hostname_matches(
+            true,
             &["".into(), "exa mple.com".into()],
             None,
             "example.com"
         ));
         assert!(hostname_matches(
+            true,
             &["xn--nxasmq6b.example".into()],
             None,
             "xn--nxasmq6b.example"
@@ -563,5 +606,111 @@ mod tests {
         assert!(tls_findings(&a).is_empty());
         a.protocols.insert("TLS1.0".into(), "accepted".into());
         assert_eq!(tls_findings(&a).len(), 1);
+    }
+    // --- Generated-certificate fixtures (tests/fixtures, test CA only) ---
+    fn fixture(name: &str) -> Vec<u8> {
+        std::fs::read(format!(
+            "{}/tests/fixtures/{name}.der",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    }
+    fn now() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+    }
+    fn test_roots() -> rustls::RootCertStore {
+        let mut roots = rustls::RootCertStore::empty();
+        roots
+            .add(rustls_pki_types::CertificateDer::from(fixture("root")))
+            .unwrap();
+        roots
+    }
+    fn assess(leaf: &str, inters: &[&str], name: &str) -> CertInfo {
+        let der = fixture(leaf);
+        let mut c = parse_cert(&der, name, now()).expect("fixture parses");
+        let inters: Vec<Vec<u8>> = inters.iter().map(|i| fixture(i)).collect();
+        c.chain_trusted = validate_chain_with_roots(&der, &inters, name, test_roots());
+        c
+    }
+    #[test]
+    fn san_presence_blocks_cn_fallback() {
+        // URI/email-only SAN + matching CN must reject (SEC-03).
+        for leaf in ["leaf_uri", "leaf_email", "leaf_mismatch"] {
+            let c = assess(leaf, &["int"], "example.com");
+            assert!(c.san_present, "{leaf}");
+            assert!(!c.hostname_match, "{leaf} must not CN-fallback");
+            assert!(!cert_is_valid(&c));
+        }
+        // SAN absent: CN fallback allowed.
+        let c = assess("leaf_nosan", &["int"], "example.com");
+        assert!(!c.san_present && c.hostname_match);
+        let c = assess("leaf_nosan", &["int"], "other.example");
+        assert!(!c.hostname_match);
+        // Matcher-level malformed/empty SAN present: no CN fallback.
+        assert!(!hostname_matches(
+            true,
+            &[],
+            Some("example.com"),
+            "example.com"
+        ));
+    }
+    #[test]
+    fn generated_chain_validation() {
+        let c = assess("leaf_valid", &["int"], "example.com");
+        assert_eq!(c.chain_trusted, Some(true));
+        assert!(c.hostname_match && cert_is_valid(&c));
+        // Missing intermediate: untrusted.
+        let c = assess("leaf_valid", &[], "example.com");
+        assert_eq!(c.chain_trusted, Some(false));
+        assert!(!cert_is_valid(&c));
+        // Self-signed: untrusted + finding.
+        let c = assess("self", &[], "example.com");
+        assert!(c.self_signed);
+        assert_eq!(c.chain_trusted, Some(false));
+        assert!(!cert_is_valid(&c));
+        // Untrusted CA.
+        let c = assess("leaf_untrusted", &["untrusted"], "example.com");
+        assert_eq!(c.chain_trusted, Some(false));
+        // Valid chain, hostname mismatch.
+        let c = assess("leaf_valid", &["int"], "wrong.example");
+        assert!(!c.hostname_match && !cert_is_valid(&c));
+        // IP SAN.
+        let c = assess("leaf_ip", &["int"], "127.0.0.1");
+        assert!(c.hostname_match);
+        assert_eq!(c.chain_trusted, Some(true));
+        assert!(cert_is_valid(&c));
+        let c = assess("leaf_ip", &["int"], "127.0.0.2");
+        assert!(!c.hostname_match && !cert_is_valid(&c));
+        // Expired / not-yet-valid: dates flagged, never valid.
+        let c = assess("leaf_expired", &["int"], "example.com");
+        assert!(c.expired && !cert_is_valid(&c));
+        let c = assess("leaf_future", &["int"], "example.com");
+        assert!(c.not_yet_valid && !cert_is_valid(&c));
+        // Malformed cert bytes: no parse, no trust.
+        assert!(parse_cert(b"garbage", "example.com", now()).is_none());
+        assert_ne!(
+            validate_chain_with_roots(b"garbage", &[], "example.com", test_roots()),
+            Some(true)
+        );
+        // Findings for self-signed / untrusted.
+        let mk = |c: CertInfo| TlsAssessment {
+            host: "h".into(),
+            port: 443,
+            handshake: "accepted".into(),
+            cert: Some(c),
+            protocols: HashMap::new(),
+            weak_ciphers: vec![],
+            certificate_valid: Some(false),
+            notes: vec![],
+        };
+        let f = tls_findings(&mk(assess("self", &[], "example.com")));
+        assert!(f.iter().any(|x| x.title.contains("Self-Signed")), "{f:?}");
+        let f = tls_findings(&mk(assess("leaf_untrusted", &["untrusted"], "example.com")));
+        assert!(f.iter().any(|x| x.title.contains("Untrusted")), "{f:?}");
+        let f = tls_findings(&mk(assess("leaf_expired", &["int"], "example.com")));
+        assert!(f.iter().any(|x| x.title.contains("Expired")), "{f:?}");
     }
 }
