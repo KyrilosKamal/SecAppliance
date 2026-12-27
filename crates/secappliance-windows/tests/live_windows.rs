@@ -135,14 +135,21 @@ async fn live_assessment_distinguishes_module_statuses() {
             );
         }
     }
-    let inventory = result.modules.iter().find(|m| m.module == "inventory").unwrap();
+    let inventory = result
+        .modules
+        .iter()
+        .find(|m| m.module == "inventory")
+        .unwrap();
     assert!(
         inventory.status.ok(),
         "inventory collection must succeed on the live target; got {:?}: {}",
         inventory.status,
         inventory.detail
     );
-    let inventory_data = inventory.data.as_ref().expect("successful inventory must include data");
+    let inventory_data = inventory
+        .data
+        .as_ref()
+        .expect("successful inventory must include data");
     assert!(
         inventory_data.is_object(),
         "inventory data must be a structured JSON object"

@@ -27,7 +27,10 @@ pub enum SshAuth {
 impl std::fmt::Debug for SshAuth {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Key { key_file, passphrase } => f
+            Self::Key {
+                key_file,
+                passphrase,
+            } => f
                 .debug_struct("Key")
                 .field("key_file", key_file)
                 .field("passphrase", &passphrase.as_ref().map(|_| "[REDACTED]"))
@@ -783,14 +786,19 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let guard = AskpassGuard::create("test-password").expect("private askpass created");
         let dir_mode = std::fs::metadata(&guard.dir).unwrap().permissions().mode() & 0o777;
-        let password_mode =
-            std::fs::metadata(&guard.pw_file).unwrap().permissions().mode() & 0o777;
-        let helper_mode =
-            std::fs::metadata(&guard.path).unwrap().permissions().mode() & 0o777;
+        let password_mode = std::fs::metadata(&guard.pw_file)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        let helper_mode = std::fs::metadata(&guard.path).unwrap().permissions().mode() & 0o777;
         assert_eq!(dir_mode, 0o700);
         assert_eq!(password_mode, 0o600);
         assert_eq!(helper_mode, 0o700);
-        assert_eq!(std::fs::read_to_string(&guard.pw_file).unwrap(), "test-password");
+        assert_eq!(
+            std::fs::read_to_string(&guard.pw_file).unwrap(),
+            "test-password"
+        );
         let dir = guard.dir.clone();
         drop(guard);
         assert!(!dir.exists(), "askpass directory must be removed on drop");

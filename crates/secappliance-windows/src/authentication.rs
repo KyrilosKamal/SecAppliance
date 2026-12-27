@@ -26,7 +26,10 @@ impl std::fmt::Debug for WindowsAuth {
             .field("method", &self.method)
             .field("key_file", &self.key_file)
             .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
-            .field("passphrase", &self.passphrase.as_ref().map(|_| "[REDACTED]"))
+            .field(
+                "passphrase",
+                &self.passphrase.as_ref().map(|_| "[REDACTED]"),
+            )
             .finish()
     }
 }
