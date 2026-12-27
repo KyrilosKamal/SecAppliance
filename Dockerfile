@@ -1,19 +1,21 @@
-FROM python:3.13-slim
-
-WORKDIR /app
-
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-
-COPY main.py .
-COPY core/ core/
+# SecAppliance v4.0.0 — Rust-native image. No Python anywhere in the build.
+FROM rust:1.89-slim AS build
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates/ crates/
 COPY config/ config/
-COPY reporting/ reporting/
-COPY utils/ utils/
-COPY pyproject.toml README.md LICENSE ./
+RUN cargo build --release --workspace && \
+    cp target/release/secappliance /usr/local/bin/secappliance
 
-RUN useradd --create-home scanner && chown -R scanner /app
+FROM debian:bookworm-slim
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends openssh-client ca-certificates openssl && \
+    rm -rf /var/lib/apt/lists/* && \
+    useradd --create-home scanner
+COPY --from=build /usr/local/bin/secappliance /usr/local/bin/secappliance
+COPY config/ /opt/secappliance/config/
+WORKDIR /app
 USER scanner
-
-ENTRYPOINT ["python", "main.py"]
-CMD ["--help"]
+ENV SECAPPLIANCE_CONFIG_DIR=/opt/secappliance/config
+ENTRYPOINT ["secappliance"]
+CMD ["scan", "--help"]
