@@ -1,3 +1,11 @@
+## [Unreleased] — Security remediation
+
+- Redirect scope enforcement by resolved IP with connection pinning (SEC-01).
+- IPv4-mapped IPv6 normalization in scope/exclusions (SEC-02).
+- Standards-compliant TLS hostname matching (SEC-03) and certificate chain trust validation with self-signed/untrusted findings (SEC-04); revocation unsupported and reported as such.
+- Release pipeline: tag-push-only publishing, no asset overwrite, SHA-pinned actions, bare-filename SHA256SUMS (SEC-05).
+- SECURITY.md supported versions corrected to 4.0.x (SEC-06).
+
 ## [4.0.1] — Report & first-run fixes (2026-12-27)
 
 - HTML report rebuilt to the executive layout: header, scope table, Risk

@@ -12,8 +12,8 @@ tag before reporting.
 
 | Version | Supported |
 | :--- | :--- |
-| 3.4.x | Yes |
-| < 3.4 | No |
+| 4.0.x | Yes |
+| < 4.0 | No |
 
 ## Reporting a vulnerability
 
