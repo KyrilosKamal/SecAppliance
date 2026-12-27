@@ -9,7 +9,7 @@ tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-base64 = "0.22"
+base64 = "0.23"
 secappliance-core = { path = "../secappliance-core" }
 secappliance-auth = { path = "../secappliance-auth" }
 async-trait = "0.1"

@@ -1309,7 +1309,7 @@ name = "secappliance-windows"
 version = "4.0.1"
 dependencies = [
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "secappliance-auth",
  "secappliance-core",
  "serde",
