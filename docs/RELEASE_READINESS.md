@@ -8,10 +8,10 @@ supported-platform claims are formally narrowed and documented.
 
 | Requirement | Criteria | Current evidence / status |
 |---|---|---|
-| Rust formatting | `cargo fmt --all -- --check` passes | Previously reported clean; must be confirmed by GitHub Actions for this commit |
-| Clippy | Workspace has no denied warnings | Previously reported clean; must be confirmed by GitHub Actions for this commit |
-| Workspace tests | All non-ignored tests pass on Ubuntu, Windows, macOS | 39 passed, 0 failed, 4 ignored on Ubuntu and macOS at `8ebe108`; Windows exposed a test assertion mismatch, corrected in the follow-up commit; rerun required |
-| Dependency audit | No unresolved unacceptable advisories | CI found 0 vulnerabilities; one accepted warning remains: `chrono 0.4.46` is marked unmaintained (RUSTSEC-2026-0543; no fixed upgrade available) |
+| Rust formatting | `cargo fmt --all -- --check` passes | Confirmed: GitHub Actions run 52093226156 at `eaa322e`, Format check passed |
+| Clippy | Workspace has no denied warnings | Confirmed: run 52093226156 at `eaa322e`, Clippy (deny warnings) passed |
+| Workspace tests | All non-ignored tests pass on Ubuntu, Windows, macOS | Confirmed: run 52093226156 at `eaa322e`, workspace tests passed on ubuntu-latest, windows-latest, and macos-latest; local Ubuntu run 39 passed at `eaa322e` (40 after the timestamp regression test), 0 failed, 4 ignored (live-Windows tests) |
+| Dependency audit | No unresolved unacceptable advisories | CI at `eaa322e` found 0 vulnerabilities and one warning: `chrono 0.4.46` unmaintained (RUSTSEC-2026-0543, no fixed upgrade). `chrono` has since been removed (std time only); confirm `cargo audit` is warning-free on the next CI run |
 | Windows Server 2019/2022 | Real target validation | **OPEN — release blocker** |
 | Windows 10/11 | Real target validation | **OPEN — release blocker** |
 | SSH transport | Strict host-key checking, secure credential handling, timeouts, output caps | Unix password and key-passphrase askpass hardened in this pass; non-Unix askpass authentication now fails closed and requires SSH agent for encrypted keys; live transport tests still required |
@@ -25,8 +25,11 @@ supported-platform claims are formally narrowed and documented.
 1. Execute the live Windows matrix in `docs/WINDOWS_VALIDATION.md` on
    Windows Server 2019, Server 2022, Windows 10, and Windows 11, or explicitly
    narrow the support matrix.
-2. Confirm the latest GitHub Actions run is green on all three operating
-   systems, including formatting, Clippy, tests, dependency audit, and Docker.
+2. ~~Confirm the latest GitHub Actions run is green~~ Done for `eaa322e`
+   (run 52093226156: formatting, Clippy, tests on all three operating
+   systems, dependency audit, and Docker all passed; release-build and
+   publish were skipped because that run was not a version tag). Re-confirm
+   on the exact commit that is eventually tagged.
 3. Validate the tag-based release workflow using a release-candidate tag;
    confirm that Linux, Windows, and macOS archives are attached to a GitHub
    Release and that no release is published from an unvalidated commit.

@@ -16,11 +16,11 @@ until the acceptance criteria in `RELEASE_READINESS.md` pass.
 | 5 | Vulnerability intelligence: offline signatures + banner CVE DB, optional CIRCL/KEV/EPSS | Complete |
 | 6 | Remote assessment: Linux SSH, Windows OpenSSH + PowerShell (no WinRM) | Complete (unit-tested with fakes; live Windows validation still required — see MIGRATION_NOTES) |
 | 7 | Storage (SQLite, schema-compatible) + HTML/JSON/SARIF reporting | Complete |
-| 8 | Hardening: cargo fmt/clippy/test, security regression tests | Format, Clippy, dependency audit, Docker, and Linux/macOS tests pass in CI; Windows CI exposed an assertion mismatch now corrected in the follow-up; live Windows matrix remains pending |
+| 8 | Hardening: cargo fmt/clippy/test, security regression tests | Format, Clippy, dependency audit, Docker, and Ubuntu/Windows/macOS tests pass in CI (run 52093226156 at `eaa322e`); live Windows matrix remains pending |
 
 ## Acceptance criteria
 
-- `cargo build --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` pass.
+- `cargo build --workspace --locked`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` pass.
 - CLI reproduces the Python `scan` option set (see FEATURE_PARITY) plus
   Windows options, with exit codes 0/1/2/130 preserved.
 - No WinRM code or dependency.

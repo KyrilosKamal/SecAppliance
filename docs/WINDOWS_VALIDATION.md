@@ -64,3 +64,61 @@ Record for every executed cell: date, Windows build (`winver`), OpenSSH
 Server version (`sshd -V` equivalent), PowerShell version, operator
 account type, and the test output. Only then may FEATURE_PARITY.md mark
 Windows rows Complete.
+
+## Additional checklist (per Windows version)
+
+Automated CI (GitHub-hosted `windows-latest`) covers compilation and the
+non-ignored unit/integration tests only. Everything below requires a real
+Windows target (Server 2019, Server 2022, Windows 10, Windows 11) with
+OpenSSH Server and PowerShell; WinRM must not be enabled or used.
+
+### Installation and execution (operator host and target)
+
+- [ ] Release archive extracts; `secappliance.exe --version` prints `4.0.0`.
+- [ ] `secappliance.exe scan --help` lists the `--windows-*` options.
+- [ ] Loopback scan produces HTML+JSON+SARIF reports; exit code 0.
+- [ ] Signature config is found beside the binary (or via
+      `SECAPPLIANCE_CONFIG_DIR`); missing config is reported, not silent.
+- [ ] Scan database is created in the per-user data directory with
+      restrictive permissions; reports are not world-readable.
+
+### SSH connectivity and authentication
+
+- [ ] `scripts/windows/setup-openssh-server.ps1` runs elevated, is
+      idempotent on a second run, and creates no accounts.
+- [ ] Key auth works for a standard user and for an administrator
+      (`%ProgramData%\ssh\administrators_authorized_keys`).
+- [ ] Unknown and changed host keys are rejected (fail-closed); no
+      auto-trust prompt is bypassed.
+- [ ] Wrong credentials produce `auth_failure` and do not lock out the
+      dedicated test account after the documented number of attempts.
+- [ ] Password auth from a Unix operator (askpass) works; from a Windows
+      operator it fails closed with the ssh-agent/key guidance.
+- [ ] Encrypted key via `ssh-agent` works; passphrase never appears in
+      argv, environment, logs, or reports.
+
+### Privilege boundaries and error handling
+
+- [ ] Standard-user collection reports `permission_restricted` modules
+      instead of failing the whole scan or silently omitting them.
+- [ ] Admin collection returns full inventory/network/security/events.
+- [ ] Connect timeout, command timeout, and interrupted connection each
+      surface as distinct, bounded errors (no hang).
+- [ ] Oversized output is capped; malformed PowerShell JSON is reported
+      as a collection failure, never as empty/clean data.
+- [ ] A scan with any failed module is `partial`, never `completed`.
+
+### Logging
+
+- [ ] Verbose logging shows module statuses without leaking passwords,
+      passphrases, or private-key material.
+- [ ] Report limitations list every failed/restricted module by name.
+
+### Cleanup
+
+- [ ] Remove the test account's authorized key (and the account itself
+      if created for validation).
+- [ ] Remove test reports, scan database, and temporary files.
+- [ ] If OpenSSH Server was installed only for validation, disable the
+      service and remove the firewall rule; record that this was done.
+- [ ] Confirm no WinRM listener/service was enabled at any point.
