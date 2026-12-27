@@ -1,9 +1,15 @@
 name: Rust CI (v4.0.0)
 
 on:
-  # Manual dispatch builds (but never publishes) the release matrix, so the
-  # packaging can be verified without creating a version tag.
+  # Manual dispatch builds the release matrix; with a release_tag input it
+  # also uploads the packaged binaries to that existing release (recovery
+  # path when a tag run's publish step failed).
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Existing release tag to upload binaries to (empty = build only)'
+        required: false
+        type: string
   push:
     branches: [main, rust-rewrite]
     tags: ['v*']
@@ -141,7 +147,7 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release assets
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
     needs: [fmt, clippy, test, audit, release-build, docker]
     runs-on: ubuntu-latest
     permissions:
@@ -158,11 +164,14 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
+          # No checkout in this job, so gh cannot infer the repository.
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/* --clobber
           else
-            gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes
+            gh release create "$RELEASE_TAG" dist/* --verify-tag --generate-notes
           fi
 
   docker:
