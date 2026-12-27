@@ -74,7 +74,7 @@ OpenSSH Server and PowerShell; WinRM must not be enabled or used.
 
 ### Installation and execution (operator host and target)
 
-- [ ] Release archive extracts; `secappliance.exe --version` prints `4.0.0`.
+- [ ] Release archive extracts; `secappliance.exe --version` prints `4.0.1`.
 - [ ] `secappliance.exe scan --help` lists the `--windows-*` options.
 - [ ] Loopback scan produces HTML+JSON+SARIF reports; exit code 0.
 - [ ] Signature config is found beside the binary (or via

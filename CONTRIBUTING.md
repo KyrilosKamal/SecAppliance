@@ -1,6 +1,6 @@
 # Contributing
 
-SecAppliance v4.0.0 is a Rust workspace. The only toolchain needed is Rust
+SecAppliance v4.0.1 is a Rust workspace. The only toolchain needed is Rust
 (1.89+) with rustfmt and Clippy.
 
 ## Set up
