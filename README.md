@@ -69,8 +69,7 @@ Pick **one** method:
 
 ```bash
 # A) Install from GitHub (binary lands in ~/.cargo/bin):
-cargo install --git https://github.com/KyrilosKamal/SecAppliance.git \
-  --locked --path crates/secappliance-cli
+cargo install --git https://github.com/KyrilosKamal/SecAppliance.git --locked secappliance-cli
 
 # B) Build in this checkout and install to ~/.local/bin:
 git clone https://github.com/KyrilosKamal/SecAppliance.git && cd SecAppliance
