@@ -1,3 +1,14 @@
+## [4.0.1] — Report & first-run fixes (2026-12-27)
+
+- HTML report rebuilt to the executive layout: header, scope table, Risk
+  Index with grade badge, KPI strip, open-ports table, finding cards,
+  online CVE table, scan limitations.
+- Signature databases are embedded in the binary, so `cargo install`
+  works without a `config/` directory beside the executable (on-disk
+  files still take precedence).
+- Top-level `--help` now explains the scan flags and shows examples.
+- Docs: fixed `cargo install --git` command (package name, not `--path`).
+
 ## [4.0.0] — Rust Edition (2026-12-27)
 
 - Complete Rust rewrite in a Cargo workspace (`crates/secappliance-*`):

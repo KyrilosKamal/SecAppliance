@@ -1176,7 +1176,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "secappliance-auth"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "async-trait",
  "secappliance-core",
@@ -1188,7 +1188,7 @@ dependencies = [
 
 [[package]]
 name = "secappliance-cli"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1215,7 +1215,7 @@ dependencies = [
 
 [[package]]
 name = "secappliance-core"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "ipnet",
  "serde",
@@ -1225,7 +1225,7 @@ dependencies = [
 
 [[package]]
 name = "secappliance-network"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "secappliance-core",
  "secappliance-scanner",
@@ -1237,7 +1237,7 @@ dependencies = [
 
 [[package]]
 name = "secappliance-report"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "secappliance-core",
  "serde",
@@ -1247,14 +1247,14 @@ dependencies = [
 
 [[package]]
 name = "secappliance-scanner"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "tokio",
 ]
 
 [[package]]
 name = "secappliance-storage"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "rusqlite",
  "secappliance-core",
@@ -1265,7 +1265,7 @@ dependencies = [
 
 [[package]]
 name = "secappliance-tls"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "rustls",
  "rustls-pki-types",
@@ -1281,7 +1281,7 @@ dependencies = [
 
 [[package]]
 name = "secappliance-vuln"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "reqwest",
  "secappliance-core",
@@ -1293,7 +1293,7 @@ dependencies = [
 
 [[package]]
 name = "secappliance-web"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "reqwest",
  "secappliance-core",
@@ -1306,7 +1306,7 @@ dependencies = [
 
 [[package]]
 name = "secappliance-windows"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
