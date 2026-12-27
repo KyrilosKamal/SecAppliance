@@ -1,0 +1,62 @@
+# Windows Validation Status
+
+**Status: live Windows validation has NOT been performed yet.** No Windows
+Server 2019/2022, Windows 10, or Windows 11 target was available in the
+development environment. Mocked/fake-runner unit tests prove logic only;
+they do **not** prove Windows compatibility. Do not mark Windows support
+verified until the matrix below is executed and recorded here.
+
+## Test infrastructure (ready)
+
+- `crates/secappliance-windows/tests/live_windows.rs` — four `#[ignore]`d
+  live tests (env-gated, see file header):
+  1. `live_assessment_distinguishes_module_statuses` — full
+     inventory/network/security/events + discovery against a real host;
+     asserts per-module statuses (success vs permission-restricted vs
+     unsupported are distinguished, never collapsed).
+  2. `live_unknown_host_key_is_rejected` — empty known_hosts ⇒
+     `host_key_failure` (fail-closed).
+  3. `live_invalid_credentials_are_auth_failure` — wrong password ⇒
+     `auth_failure` (dedicated lockout-safe test account only).
+  4. `live_powershell_json_and_exit_codes` — pwsh/powershell detection,
+     JSON round-trip with unicode, non-zero exit surfacing.
+- `scripts/windows/setup-openssh-server.ps1` — elevated, idempotent
+  target preparation (installs OpenSSH Server capability, starts sshd,
+  firewall rule, prints authorized_keys locations). Creates no accounts.
+- Self-hosted procedure (GitHub-hosted Windows runners cannot provide
+  Server 2019/2022 targets): provision each Windows version (VM or
+  dedicated hardware) with OpenSSH Server, then from the operator:
+  `ssh-keyscan` after out-of-band fingerprint verification, populate
+  `SECA_WIN_*` env (see test file), run
+  `cargo test -p secappliance-windows --test live_windows -- --ignored --nocapture`,
+  and record results in the matrix below.
+
+## Validation matrix (to execute and record)
+
+| Check | Server 2019 | Server 2022 | Windows 10 | Windows 11 |
+|---|---|---|---|---|
+| OpenSSH Server install + key auth | ☐ pending | ☐ pending | ☐ pending | ☐ pending |
+| Password auth (askpass) | ☐ pending | ☐ pending | ☐ pending | ☐ pending |
+| Unknown host key rejected | ☐ pending | ☐ pending | ☐ pending | ☐ pending |
+| Changed host key rejected | ☐ pending | ☐ pending | ☐ pending | ☐ pending |
+| Connect/command timeout | ☐ pending | ☐ pending | ☐ pending | ☐ pending |
+| Interrupted connection | ☐ pending | ☐ pending | ☐ pending | ☐ pending |
+| PowerShell Core (pwsh) detection | ☐ pending | ☐ pending | ☐ pending | ☐ pending |
+| Windows PowerShell detection | ☐ pending | ☐ pending | ☐ pending | ☐ pending |
+| EncodedCommand + JSON (incl. unicode) | ☐ pending | ☐ pending | ☐ pending | ☐ pending |
+| stdout/stderr separation, exit codes | ☐ pending | ☐ pending | ☐ pending | ☐ pending |
+| Oversized output cap | ☐ pending | ☐ pending | ☐ pending | ☐ pending |
+| Malformed JSON handling | ☐ pending | ☐ pending | ☐ pending | ☐ pending |
+| Inventory (OS/build/arch/hotfixes/software/services/startup/users/admins) | ☐ pending | ☐ pending | ☐ pending | ☐ pending |
+| Network (interfaces/IP/DNS/gateway/listening/firewall/connections) | ☐ pending | ☐ pending | ☐ pending | ☐ pending |
+| Security (Defender/firewall/UAC/RDP/SMB/TLS/audit policy) | ☐ pending | ☐ pending | ☐ pending | ☐ pending |
+| Event logs (Security/System/PowerShell-Operational, windowed+capped) | ☐ pending | ☐ pending | ☐ pending | ☐ pending |
+| Standard-user permission handling | ☐ pending | ☐ pending | ☐ pending | ☐ pending |
+| Admin-user full collection | ☐ pending | ☐ pending | ☐ pending | ☐ pending |
+| Invalid credentials | ☐ pending | ☐ pending | ☐ pending | ☐ pending |
+| Restricted event-log permissions | ☐ pending | ☐ pending | ☐ pending | ☐ pending |
+
+Record for every executed cell: date, Windows build (`winver`), OpenSSH
+Server version (`sshd -V` equivalent), PowerShell version, operator
+account type, and the test output. Only then may FEATURE_PARITY.md mark
+Windows rows Complete.

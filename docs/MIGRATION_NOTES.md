@@ -18,7 +18,10 @@
   new columns, to keep one schema.
 - **TLS legacy probing** requires the `openssl` CLI on PATH; without it
   those checks are reported *not-testable* (honest limitation, as in Python).
-- **SSH transport** requires the OpenSSH client on the operator machine.
+- **SSH transport** requires the OpenSSH client on the operator machine;
+  it is detected and version-checked (≥ 7.4) at startup when credentials
+  are used — see docs/SSH_DEPENDENCY.md for install/config/troubleshooting
+  and the `--ssh-executable` / `SECAPPLIANCE_SSH_EXECUTABLE` overrides.
 - **Live-platform validation still pending**: mocked/fake-runner unit
   tests prove logic, not Windows compatibility. Before claiming support,
   run against Windows Server 2019/2022 and Windows 10/11 with OpenSSH

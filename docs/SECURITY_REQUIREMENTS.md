@@ -8,8 +8,11 @@ Carried over from the Python controls; verified by unit tests where noted.
   credentials never sent to a range without `--creds-all-hosts`, nor to a
   host whose auth port was not scanned open.
 - **Credentials**: passwords never in argv/logs/reports (prompt or
-  `SECAPPLIANCE_PASSWORD` env; key passphrase separate). Windows password
-  auth uses a 0600 askpass helper, deleted after use.
+  `SECAPPLIANCE_PASSWORD` env; key passphrase separate). Password auth
+  uses a 0600 askpass file read by a helper (password not present in the
+  child environment on Linux/macOS; deleted after use; key auth
+  recommended for Windows operators). Host/username values are validated
+  against option injection before argv construction.
 - **SSH host keys**: `StrictHostKeyChecking=yes` + explicit
   `UserKnownHostsFile`. Unknown/changed keys fail closed — there is no
   auto-trust flag in v4.0.0 (`--accept-unknown-hosts` from v3 is removed;

@@ -11,9 +11,9 @@
 | Offline port-exposure signatures (445/…) | `secappliance-vuln` port rules | Complete | vuln unit tests |
 | Offline banner CVE signatures (`config/cve_signatures.json`) | `secappliance-vuln::cve_db` (same file format) | Complete | vuln unit tests |
 | Online CIRCL/KEV/EPSS opt-in (`core/online_cve.py`) | `secappliance-vuln::online` (reqwest, only with `--online`) | Complete | unit tests for response parsing; live API not exercised in CI |
-| SSH credentialed collection (`core/remote_collector.py` SSH path) | `secappliance-auth` (system ssh, strict host keys) | Complete | auth unit tests (command construction); live sshd not in CI |
+| SSH credentialed collection (`core/remote_collector.py` SSH path) | `secappliance-auth` (system ssh, strict host keys, startup `-V` detection ≥7.4, argv-injection validation) | Complete | auth unit tests (argv, version parse, injection, detection); live sshd not in CI |
 | WinRM collection | **Removed by design (v4.0.0)** — replaced by Windows OpenSSH + PowerShell | N/A | windows unit tests assert no WinRM |
-| Windows assessment (new) | `secappliance-windows` | Complete* | windows unit tests with fake runner; *live Windows Server 2019/2022, Win10/11 validation pending (mocked tests do not prove platform compatibility) |
+| Windows assessment (new) | `secappliance-windows` | **Pending live validation** | windows unit tests with fake runner + `tests/live_windows.rs` live suite (env-gated, not yet run); see docs/WINDOWS_VALIDATION.md — do not claim Windows compatibility until the matrix is executed |
 | SQLite schema v8 + migrations + backups (`core/database.py`) | `secappliance-storage` (same tables; `.bak-v<N>` before migration) | Complete | storage integration test |
 | Coverage/completeness accounting (`core/coverage.py`) | `secappliance-core::coverage` | Complete | core unit tests |
 | HTML report (`reporting/templates/executive_report.html`) | `secappliance-report` (escaped, self-contained) | Complete | report unit tests (escaping) |
