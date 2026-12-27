@@ -1,8 +1,11 @@
-//! HTTP/HTTPS assessment: manual, scope-checked redirects (max 5),
-//! header value validation. Detection rules live in secappliance-vuln.
+//! HTTP/HTTPS assessment: manual redirects (max 5), each hop resolved,
+//! validated against authorized IPs/exclusions, and pinned to a validated
+//! address (Host/SNI preserved). Detection rules live in secappliance-vuln.
 
-use secappliance_core::{Finding, Severity};
+use ipnet::IpNet;
+use secappliance_core::{is_excluded, normalize_ip, Finding, Severity};
 use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 #[derive(Debug, thiserror::Error)]
@@ -18,40 +21,92 @@ pub enum WebError {
 pub struct WebResponse {
     pub url: String,
     pub status: u16,
-    pub headers: HashMap<String, String>, // lower-cased names
+    pub headers: HashMap<String, String>,
     pub server: Option<String>,
 }
 
+/// Authorized scope for every hop: connection IPs must be in `authorized`
+/// and not excluded. Hostname string equality is never authorization.
+#[derive(Debug, Clone, Default)]
+pub struct RedirectScope {
+    pub authorized: Vec<IpAddr>,
+    pub excludes: Vec<IpNet>,
+}
+
+impl RedirectScope {
+    pub fn ip_authorized(&self, ip: IpAddr) -> bool {
+        let ip = normalize_ip(ip);
+        self.authorized.iter().any(|a| normalize_ip(*a) == ip) && !is_excluded(ip, &self.excludes)
+    }
+}
+
+/// Validate one hop from its resolved addresses. Rejects unsupported
+/// schemes and if ANY resolved address is unauthorized (rebinding-safe:
+/// caller pins the returned address, so DNS cannot change afterwards).
+pub fn validate_hop(
+    url: &url::Url,
+    resolved: &[IpAddr],
+    scope: &RedirectScope,
+) -> Result<IpAddr, WebError> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(WebError::OutOfScope(url.to_string()));
+    }
+    if resolved.is_empty() || !resolved.iter().all(|ip| scope.ip_authorized(*ip)) {
+        return Err(WebError::OutOfScope(url.to_string()));
+    }
+    Ok(normalize_ip(resolved[0]))
+}
+
 pub struct WebClient {
-    client: reqwest::Client,
+    timeout: Duration,
+    accept_invalid_certs: bool,
     max_redirects: usize,
 }
 
 impl WebClient {
     pub fn new(timeout: Duration, accept_invalid_certs: bool) -> Self {
-        let client = reqwest::Client::builder()
-            .timeout(timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .danger_accept_invalid_certs(accept_invalid_certs)
-            .user_agent("SecAppliance/4.0.0")
-            .build()
-            .expect("reqwest client");
         Self {
-            client,
+            timeout,
+            accept_invalid_certs,
             max_redirects: 5,
         }
     }
 
-    /// Fetch, following redirects only into URLs where `is_allowed` holds.
+    async fn resolve_host(host: &str, port: u16) -> Vec<IpAddr> {
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return vec![ip];
+        }
+        tokio::net::lookup_host((host, port))
+            .await
+            .map(|it| it.map(|a| a.ip()).collect())
+            .unwrap_or_default()
+    }
+
+    /// Fetch following redirects only into validated, pinned addresses.
     pub async fn fetch_scoped(
         &self,
         start: &str,
-        is_allowed: &(dyn Fn(&str) -> bool + Sync),
+        scope: &RedirectScope,
     ) -> Result<WebResponse, WebError> {
         let mut url = start.to_string();
         for hop in 0..=self.max_redirects {
-            let resp = self
-                .client
+            let parsed = url::Url::parse(&url).map_err(|e| WebError::Request(e.to_string()))?;
+            let host = parsed.host_str().unwrap_or("").to_string();
+            let port = parsed.port_or_known_default().unwrap_or(80);
+            let resolved = Self::resolve_host(&host, port).await;
+            let pinned = validate_hop(&parsed, &resolved, scope)?;
+            let mut builder = reqwest::Client::builder()
+                .timeout(self.timeout)
+                .redirect(reqwest::redirect::Policy::none())
+                .danger_accept_invalid_certs(self.accept_invalid_certs)
+                .user_agent("SecAppliance/4.0.1");
+            if host.parse::<IpAddr>().is_err() {
+                builder = builder.resolve(&host, SocketAddr::new(pinned, port));
+            }
+            let client = builder
+                .build()
+                .map_err(|e| WebError::Request(e.to_string()))?;
+            let resp = client
                 .get(&url)
                 .send()
                 .await
@@ -77,12 +132,8 @@ impl WebClient {
                 if hop == self.max_redirects {
                     return Err(WebError::TooManyRedirects);
                 }
-                let next = resolve_redirect(&url, &loc);
-                if !is_allowed(&next) {
-                    return Err(WebError::OutOfScope(next));
-                }
-                url = next;
-                continue;
+                url = resolve_redirect(&url, &loc);
+                continue; // next hop re-resolves and re-validates
             }
             return Ok(WebResponse {
                 url,
@@ -228,6 +279,31 @@ mod tests {
         assert!(f.iter().any(|x| x.title.contains("Ineffective Strict")));
         assert!(f.iter().any(|x| x.title.contains("Missing clickjacking")));
         assert_eq!(parse_max_age("max-age=123; x"), Some(123));
+    }
+    #[test]
+    fn redirect_scope_validation() {
+        let scope = RedirectScope {
+            authorized: vec!["10.0.0.5".parse().unwrap(), "2001:db8::5".parse().unwrap()],
+            excludes: secappliance_core::parse_excludes(&["10.0.0.9".into()]).unwrap(),
+        };
+        let u = |s: &str| url::Url::parse(s).unwrap();
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        assert!(validate_hop(&u("http://a.example/"), &[ip("10.0.0.5")], &scope).is_ok());
+        assert!(validate_hop(&u("http://a.example/"), &[ip("10.0.0.6")], &scope).is_err()); // rebinding
+        assert!(validate_hop(&u("http://a.example/"), &[ip("127.0.0.1")], &scope).is_err());
+        assert!(validate_hop(&u("http://a.example/"), &[ip("::1")], &scope).is_err());
+        assert!(validate_hop(&u("http://a.example/"), &[ip("169.254.1.1")], &scope).is_err());
+        assert!(validate_hop(&u("http://a.example/"), &[ip("10.0.0.9")], &scope).is_err()); // excluded
+        assert!(validate_hop(
+            &u("http://a.example/"),
+            &[ip("10.0.0.5"), ip("8.8.8.8")],
+            &scope
+        )
+        .is_err()); // mixed
+        assert!(validate_hop(&u("ftp://a.example/"), &[ip("10.0.0.5")], &scope).is_err());
+        assert!(validate_hop(&u("http://a.example/"), &[], &scope).is_err());
+        // mapped form of authorized v4
+        assert!(validate_hop(&u("http://a.example/"), &[ip("::ffff:10.0.0.5")], &scope).is_ok());
     }
     #[test]
     fn redirect_resolution() {
