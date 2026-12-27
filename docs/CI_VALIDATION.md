@@ -1,4 +1,4 @@
-# CI Validation — Rust-only v4.0.0
+# CI Validation — Rust-only v4.0.1
 
 Workflow: `.github/workflows/rust-ci.yml`.
 
@@ -13,7 +13,7 @@ Workflow: `.github/workflows/rust-ci.yml`.
 | GitHub Release publish | `v*` tags only, after all release builds succeed | Upload all three platform archives (binary + signature JSON files + SHA-256 checksums) to the matching GitHub Release |
 
 The release workflow is tag-triggered independently of branch path filters. A
-version tag such as `v4.0.0` therefore starts the CI gates and release jobs.
+version tag such as `v4.0.1` therefore starts the CI gates and release jobs.
 The publish job alone receives `contents: write`; all other jobs retain
 read-only repository permissions. Manual `workflow_dispatch` runs are only
 available once this workflow file is on the default branch.

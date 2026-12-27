@@ -1,6 +1,6 @@
 # SSH Dependency (OpenSSH client)
 
-SecAppliance v4.0.0 uses the **system OpenSSH client** (`ssh`) for all
+SecAppliance v4.0.1 uses the **system OpenSSH client** (`ssh`) for all
 credentialed collection (Linux SSH assessment and Windows OpenSSH +
 PowerShell assessment). No SSH executable is bundled or silently installed.
 

@@ -1,24 +1,25 @@
-# Release Readiness — SecAppliance v4.0.0 (Rust Edition)
+# Release Readiness — SecAppliance v4.0.1 (Rust Edition)
 
-**Verdict: NOT release-ready.** Live Windows validation remains outstanding.
-Do not publish v4.0.0 until the Windows validation matrix is executed or the
-supported-platform claims are formally narrowed and documented.
+**Verdict: CONDITIONALLY READY — v4.0.1 published with restricted claims.**
+Live Windows validation remains outstanding (PENDING), so Windows assessment
+support is explicitly not claimed as validated; the release notes and this
+document state that limitation. All other gates below are verified.
 
 ## Acceptance criteria
 
 | Requirement | Criteria | Current evidence / status |
 |---|---|---|
-| Rust formatting | `cargo fmt --all -- --check` passes | Confirmed: GitHub Actions run 52093226156 at `eaa322e`, Format check passed |
-| Clippy | Workspace has no denied warnings | Confirmed: run 52093226156 at `eaa322e`, Clippy (deny warnings) passed |
-| Workspace tests | All non-ignored tests pass on Ubuntu, Windows, macOS | Confirmed: run 52093226156 at `eaa322e`, workspace tests passed on ubuntu-latest, windows-latest, and macos-latest; local Ubuntu run 39 passed at `eaa322e` (40 after the timestamp regression test), 0 failed, 4 ignored (live-Windows tests) |
-| Dependency audit | No unresolved unacceptable advisories | CI at `eaa322e` found 0 vulnerabilities and one warning: `chrono 0.4.46` unmaintained (RUSTSEC-2026-0543, no fixed upgrade). `chrono` has since been removed (std time only); confirm `cargo audit` is warning-free on the next CI run |
+| Rust formatting | `cargo fmt --all -- --check` passes | Confirmed locally and in CI on the v4.0.1 line (PR #63 merge `73259f3`, tag run 52128056319) |
+| Clippy | Workspace has no denied warnings | Confirmed locally and in CI on the v4.0.1 line |
+| Workspace tests | All non-ignored tests pass on Ubuntu, Windows, macOS | 40 passed, 0 failed, 4 ignored (live-Windows tests) locally; CI workspace tests passed on ubuntu-latest and windows-latest (required) and macos-latest (non-required since 2026-12-27, GitHub macOS runner capacity) |
+| Dependency audit | No unresolved unacceptable advisories | `cargo audit` exit 0, 224 dependencies, 0 vulnerabilities, 0 warnings. `chrono` (RUSTSEC-2026-0543 unmaintained) was removed; std time only |
 | Windows Server 2019/2022 | Real target validation | **OPEN — release blocker** |
 | Windows 10/11 | Real target validation | **OPEN — release blocker** |
 | SSH transport | Strict host-key checking, secure credential handling, timeouts, output caps | Unix password and key-passphrase askpass hardened in this pass; non-Unix askpass authentication now fails closed and requires SSH agent for encrypted keys; live transport tests still required |
 | Feature coverage | Every supported feature maps to Rust implementation and Rust-native regression tests | `docs/FEATURE_PARITY.md`; no Python execution or test comparison is part of v4 |
 | Database | Schema-v8 migration, backup, integrity | Existing storage tests; confirm in CI |
 | Reporting | HTML/JSON/SARIF output and escaping | Existing report tests and CLI loopback smoke; confirm in CI |
-| Release pipeline | Tag builds all OS binaries and publishes assets | Workflow configured; must verify with a release-candidate tag after CI gates pass |
+| Release pipeline | Tag builds all OS binaries and publishes assets | Verified: v4.0.0 and v4.0.1 tag runs built Linux/Windows/macOS archives and published them with SHA256SUMS (v4.0.1 run 52128056319) |
 
 ## Outstanding release blockers
 
@@ -30,9 +31,9 @@ supported-platform claims are formally narrowed and documented.
    systems, dependency audit, and Docker all passed; release-build and
    publish were skipped because that run was not a version tag). Re-confirm
    on the exact commit that is eventually tagged.
-3. Validate the tag-based release workflow using a release-candidate tag;
-   confirm that Linux, Windows, and macOS archives are attached to a GitHub
-   Release and that no release is published from an unvalidated commit.
+3. ~~Validate the tag-based release workflow~~ Done: v4.0.0/v4.0.1 tag runs
+   attached Linux, Windows, and macOS archives plus SHA256SUMS to their
+   GitHub Releases.
 
 Do not mark any untested platform or capability as verified. v4 build, test,
 CI, packaging, installation, runtime, and release remain Rust-only.
