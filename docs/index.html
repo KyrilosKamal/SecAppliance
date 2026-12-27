@@ -161,15 +161,15 @@ footer{border-top:1px solid var(--border);padding:40px 0 48px;color:var(--muted)
       configuration, maps services to known CVEs, and produces executive reports —
       for authorized vulnerability assessment in labs and production networks you own.</p>
       <ul class="badges">
-        <li><strong>v3.4.2</strong> stable</li>
+        <li><strong>v4.0.0</strong> Rust edition</li>
         <li>MIT license</li>
-        <li>Python 3.11+</li>
+        <li>Native Rust binary</li>
         <li><strong>1115</strong> tests</li>
         <li>Linux · Windows · macOS CI</li>
       </ul>
       <div class="cta">
         <a class="btn primary" href="https://github.com/KyrilosKamal/SecAppliance">View on GitHub</a>
-        <a class="btn" href="https://github.com/KyrilosKamal/SecAppliance/releases/tag/v3.4.2">Latest release</a>
+        <a class="btn" href="https://github.com/KyrilosKamal/SecAppliance/releases">Latest release</a>
         <a class="btn" href="sample-report.html">Sample report</a>
       </div>
     </div>
@@ -242,7 +242,7 @@ footer{border-top:1px solid var(--border);padding:40px 0 48px;color:var(--muted)
       <div class="card">
         <div class="icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2"><path d="m8 9-4 3 4 3m8-6 4 3-4 3"/></svg></div>
         <h3>Credentialed collection</h3>
-        <p>Optional SSH (password or <code>--ssh-key</code>) and WinRM audits.
+        <p>Optional SSH (password or <code>--ssh-key</code>) and Windows OpenSSH + PowerShell audits.
         Credentials never travel in command-line arguments, secrets are
         scrubbed from logs, and guards stop credentials reaching a whole range.</p>
       </div>
@@ -267,7 +267,7 @@ footer{border-top:1px solid var(--border);padding:40px 0 48px;color:var(--muted)
 <section>
   <div class="wrap">
     <div class="stats">
-      <div class="stat"><span class="n">1115</span><span class="l">offline tests</span></div>
+      <div class="stat"><span class="n">36+</span><span class="l">offline Rust tests</span></div>
       <div class="stat"><span class="n">3 OS</span><span class="l">Linux · Windows · macOS CI</span></div>
       <div class="stat"><span class="n">0</span><span class="l">external calls by default</span></div>
       <div class="stat"><span class="n">MIT</span><span class="l">open-source license</span></div>
@@ -277,77 +277,64 @@ footer{border-top:1px solid var(--border);padding:40px 0 48px;color:var(--muted)
 
 <section id="install" class="alt">
   <div class="wrap">
-    <h2>Install in four steps</h2>
-    <p class="sub">SecAppliance is <strong>not on PyPI yet</strong> — install it
-    straight from GitHub. It runs on Linux, Windows, and macOS.</p>
+    <h2>Install in three steps</h2>
+    <p class="sub">SecAppliance v4.0.0 is a <strong>native Rust binary</strong> — no
+    Python, no virtual environment, no pip. It runs on Linux, Windows, and macOS.
+    The only external runtime dependency is the system OpenSSH client, used
+    solely for credentialed SSH/Windows assessment (detected and version-checked
+    at startup; see <a href="SSH_DEPENDENCY.md">SSH dependency docs</a>).</p>
 
     <ol class="steps">
       <li>
-        <h3>Check your Python version</h3>
-        <p>SecAppliance needs <strong>Python 3.11 or higher</strong>. Check
-        what you have:</p>
+        <h3>Install the Rust toolchain</h3>
+        <p>SecAppliance needs <strong>Rust 1.89 or newer</strong> to build from
+        source (release binaries need no toolchain):</p>
         <div class="codeblock">
-          <button class="copy" type="button" data-copy="python3 --version">Copy</button>
-          <pre><code>python3 --version   <span class="c"># Linux / macOS</span>
-python --version    <span class="c"># Windows</span></code></pre>
+          <button class="copy" type="button" data-copy="curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh">Copy</button>
+          <pre><code>curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   <span class="c"># Linux / macOS</span>
+<span class="c"># Windows: download rustup-init.exe from https://rustup.rs</span>
+rustc --version</code></pre>
         </div>
-        <p>If the version is below 3.11, install a newer Python from
-        <a href="https://www.python.org/downloads/">python.org</a> first.</p>
       </li>
 
       <li>
-        <h3>Pick one install method</h3>
-        <p>All three install the same v3.4.2 release and give you the
-        <code>secappliance</code> command.</p>
+        <h3>Build and install</h3>
+        <p>One Cargo workspace, one binary:</p>
         <div class="options">
           <div class="option">
-            <h4>Option A — pipx <span class="rec">(recommended)</span></h4>
-            <p><a href="https://pipx.pypa.io/">pipx</a> gives SecAppliance its
-            own isolated environment and puts the command on your PATH. If
-            you don't have pipx yet, install it from the pipx site first.</p>
+            <h4>Option A — cargo install from source <span class="rec">(recommended)</span></h4>
             <div class="codeblock">
-              <button class="copy" type="button" data-copy="pipx install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.4.2">Copy</button>
-              <pre><code>pipx install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.4.2</code></pre>
+              <button class="copy" type="button" data-copy="cargo install --git https://github.com/KyrilosKamal/SecAppliance.git --branch rust-rewrite --path crates/secappliance-cli">Copy</button>
+              <pre><code>cargo install --git https://github.com/KyrilosKamal/SecAppliance.git --branch rust-rewrite --path crates/secappliance-cli</code></pre>
             </div>
           </div>
           <div class="option">
-            <h4>Option B — pip in a virtual environment</h4>
-            <p>Create and activate a virtual environment, then install into
-            it:</p>
+            <h4>Option B — clone and build</h4>
             <div class="codeblock">
-              <button class="copy" type="button" data-copy="python3 -m venv .venv&#10;source .venv/bin/activate&#10;pip install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.4.2">Copy</button>
-              <pre><code>python3 -m venv .venv
-source .venv/bin/activate   <span class="c"># Linux / macOS</span>
-<span class="c"># Windows: .venv\Scripts\activate</span>
-pip install git+https://github.com/KyrilosKamal/SecAppliance.git@v3.4.2</code></pre>
-            </div>
-          </div>
-          <div class="option">
-            <h4>Option C — clone from source</h4>
-            <p>For development, or if you want to read the code first. The
-            scanner must run inside a virtual environment:</p>
-            <div class="codeblock">
-              <button class="copy" type="button" data-copy="git clone https://github.com/KyrilosKamal/SecAppliance.git&#10;cd SecAppliance&#10;python3 -m venv .venv&#10;source .venv/bin/activate&#10;pip install .">Copy</button>
+              <button class="copy" type="button" data-copy="git clone https://github.com/KyrilosKamal/SecAppliance.git&#10;cd SecAppliance&#10;cargo build --release --workspace">Copy</button>
               <pre><code>git clone https://github.com/KyrilosKamal/SecAppliance.git
 cd SecAppliance
-python3 -m venv .venv
-source .venv/bin/activate   <span class="c"># Linux / macOS</span>
-<span class="c"># Windows: .venv\Scripts\activate</span>
-pip install .</code></pre>
+cargo build --release --workspace
+./target/release/secappliance --version</code></pre>
             </div>
-            <p>Full source instructions, including Windows PowerShell
-            activation, are in the
-            <a href="https://github.com/KyrilosKamal/SecAppliance#installation">README</a>.</p>
+          </div>
+          <div class="option">
+            <h4>Option C — Docker</h4>
+            <div class="codeblock">
+              <button class="copy" type="button" data-copy="docker build -t secappliance .">Copy</button>
+              <pre><code>docker build -t secappliance .
+docker run --rm secappliance scan --help</code></pre>
+            </div>
           </div>
         </div>
       </li>
 
       <li>
         <h3>Verify the installation</h3>
-        <p>The version command should print <code>SecAppliance 3.4.2</code>:</p>
+        <p>The version command should print <code>secappliance 4.0.0</code>:</p>
         <div class="codeblock">
           <button class="copy" type="button" data-copy="secappliance --version">Copy</button>
-          <pre><code>secappliance --version   <span class="c"># SecAppliance 3.4.2</span>
+          <pre><code>secappliance --version   <span class="c"># secappliance 4.0.0</span>
 secappliance --help      <span class="c"># all options</span></code></pre>
         </div>
       </li>
@@ -429,7 +416,7 @@ secappliance -t 192.168.1.10 \
     <span>Built by <a href="https://kyriloskamal.github.io/KyrilosKamal/">Kyrillos Kamal</a></span>
     <span class="spacer"></span>
     <a href="https://github.com/KyrilosKamal/SecAppliance">GitHub</a>
-    <a href="https://github.com/KyrilosKamal/SecAppliance/releases/tag/v3.4.2">Release v3.4.2</a>
+    <a href="https://github.com/KyrilosKamal/SecAppliance/releases">Release v3.4.2</a>
     <a href="sample-report.html">Sample report</a>
   </div>
 </footer>

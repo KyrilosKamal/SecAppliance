@@ -1,0 +1,7 @@
+# Example SecAppliance v4 config (pass with --config examples/config.toml)
+rate = 100.0
+concurrency = 100
+format = "all"
+online = false
+ssh_port = 22
+windows_assessment = false

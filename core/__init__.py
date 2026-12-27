@@ -1,1 +1,0 @@
-"""SecAppliance core scanning package."""

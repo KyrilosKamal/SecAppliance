@@ -1,0 +1,35 @@
+[package]
+name = "secappliance-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+[[bin]]
+name = "secappliance"
+path = "src/main.rs"
+
+[dependencies]
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+toml = "0.8"
+rpassword = "7"
+secappliance-core = { path = "../secappliance-core" }
+secappliance-network = { path = "../secappliance-network" }
+secappliance-scanner = { path = "../secappliance-scanner" }
+secappliance-web = { path = "../secappliance-web" }
+secappliance-tls = { path = "../secappliance-tls" }
+secappliance-vuln = { path = "../secappliance-vuln" }
+secappliance-auth = { path = "../secappliance-auth" }
+secappliance-windows = { path = "../secappliance-windows" }
+secappliance-storage = { path = "../secappliance-storage" }
+secappliance-report = { path = "../secappliance-report" }
+ipnet = "2"
+url.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
