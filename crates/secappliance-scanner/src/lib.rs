@@ -16,11 +16,15 @@ pub struct RateLimiter {
 impl RateLimiter {
     pub fn new(rate: f64) -> Self {
         if rate <= 0.0 {
-            Self { inner: None, spacing: Duration::ZERO }
+            Self {
+                inner: None,
+                spacing: Duration::ZERO,
+            }
         } else {
             Self {
                 inner: Some(Arc::new(Mutex::new(
-                    tokio::time::Instant::now() + Duration::from_secs_f64(1.0 / rate)))),
+                    tokio::time::Instant::now() + Duration::from_secs_f64(1.0 / rate),
+                ))),
                 spacing: Duration::from_secs_f64(1.0 / rate),
             }
         }
@@ -35,7 +39,9 @@ impl RateLimiter {
         };
         tokio::time::sleep_until(scheduled).await;
     }
-    pub fn is_limited(&self) -> bool { self.inner.is_some() }
+    pub fn is_limited(&self) -> bool {
+        self.inner.is_some()
+    }
 }
 
 pub fn bounded_semaphore(n: usize) -> Arc<Semaphore> {
@@ -50,7 +56,12 @@ mod tests {
         RateLimiter::new(0.0).acquire().await;
         let lim = RateLimiter::new(50.0);
         let start = tokio::time::Instant::now();
-        for _ in 0..5 { lim.acquire().await; }
-        assert!(start.elapsed() >= Duration::from_millis(60), "5 paced acquires at 50/s take >=80ms-ish");
+        for _ in 0..5 {
+            lim.acquire().await;
+        }
+        assert!(
+            start.elapsed() >= Duration::from_millis(60),
+            "5 paced acquires at 50/s take >=80ms-ish"
+        );
     }
 }

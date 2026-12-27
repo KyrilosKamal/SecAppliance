@@ -26,14 +26,23 @@ pub fn severity_counts(data: &Value) -> BTreeMap<String, usize> {
 }
 
 pub fn gate_count_at_or_above(counts: &BTreeMap<String, usize>, threshold: Severity) -> usize {
-    counts.iter().filter(|(sev, _)| {
-        Severity::parse(sev).map(|s| s >= threshold).unwrap_or(false)
-    }).map(|(_, n)| *n).sum()
+    counts
+        .iter()
+        .filter(|(sev, _)| {
+            Severity::parse(sev)
+                .map(|s| s >= threshold)
+                .unwrap_or(false)
+        })
+        .map(|(_, n)| *n)
+        .sum()
 }
 
 fn write(path: &Path, content: &str) -> Result<(), ReportError> {
-    if let Some(p) = path.parent() { let _ = std::fs::create_dir_all(p); }
-    std::fs::write(path, content).map_err(|e| ReportError::Io(path.display().to_string(), e.to_string()))?;
+    if let Some(p) = path.parent() {
+        let _ = std::fs::create_dir_all(p);
+    }
+    std::fs::write(path, content)
+        .map_err(|e| ReportError::Io(path.display().to_string(), e.to_string()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -42,17 +51,21 @@ fn write(path: &Path, content: &str) -> Result<(), ReportError> {
     Ok(())
 }
 
-pub fn generate_reports(data: &Value, out_dir: &Path, formats: &[String],
-                        tool_version: &str, scan_id: i64)
-    -> Result<Vec<(String, String)>, ReportError>
-{
+pub fn generate_reports(
+    data: &Value,
+    out_dir: &Path,
+    formats: &[String],
+    tool_version: &str,
+    scan_id: i64,
+) -> Result<Vec<(String, String)>, ReportError> {
     let mut paths = Vec::new();
     for fmt in formats {
         let name = format!("secappliance-{scan_id}.{fmt}");
         let path = out_dir.join(&name);
         let content = match fmt.as_str() {
             "html" => render_html(data, tool_version),
-            "json" => serde_json::to_string_pretty(data).map_err(|e| ReportError::Invalid(e.to_string()))?,
+            "json" => serde_json::to_string_pretty(data)
+                .map_err(|e| ReportError::Invalid(e.to_string()))?,
             "sarif" => render_sarif(data, tool_version),
             other => return Err(ReportError::Invalid(format!("unknown format {other}"))),
         };
@@ -70,17 +83,29 @@ pub fn render_html(data: &Value, version: &str) -> String {
     let status = s(&data["status"]);
     let target = s(&data["target"]);
     let operator = s(&data["operator"]);
-    let notes: Vec<String> = data["notes"].as_array()
-        .map(|a| a.iter().map(|n| html_escape(n.as_str().unwrap_or(""))).collect())
+    let notes: Vec<String> = data["notes"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|n| html_escape(n.as_str().unwrap_or("")))
+                .collect()
+        })
         .unwrap_or_default();
     let mut findings_html = String::new();
     if let Some(arr) = data["findings"].as_array() {
         for f in arr {
             findings_html.push_str(&format!(
                 "<tr><td>{}</td><td>{}</td><td>{}:{}</td><td>{}</td><td>{}</td></tr>",
-                e(&f["severity"]), s(&f["title"]), e(&f["host_ip"]),
-                f["port"].as_u64().map(|p| p.to_string()).unwrap_or_default(),
-                s(&f["description"]), s(&f["remediation"])));
+                e(&f["severity"]),
+                s(&f["title"]),
+                e(&f["host_ip"]),
+                f["port"]
+                    .as_u64()
+                    .map(|p| p.to_string())
+                    .unwrap_or_default(),
+                s(&f["description"]),
+                s(&f["remediation"])
+            ));
         }
     }
     if findings_html.is_empty() {
@@ -89,11 +114,18 @@ pub fn render_html(data: &Value, version: &str) -> String {
     let notes_html = if notes.is_empty() {
         "<li>None recorded.</li>".to_string()
     } else {
-        notes.iter().map(|n| format!("<li>{n}</li>")).collect::<Vec<_>>().join("\n")
+        notes
+            .iter()
+            .map(|n| format!("<li>{n}</li>"))
+            .collect::<Vec<_>>()
+            .join("\n")
     };
-    let counts_html: Vec<String> = ["CRITICAL","HIGH","MEDIUM","LOW","INFO"].iter()
-        .map(|sev| format!("<li>{sev}: {}</li>", counts.get(*sev).copied().unwrap_or(0))).collect();
-    format!(r#"<!DOCTYPE html>
+    let counts_html: Vec<String> = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
+        .iter()
+        .map(|sev| format!("<li>{sev}: {}</li>", counts.get(*sev).copied().unwrap_or(0)))
+        .collect();
+    format!(
+        r#"<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <title>SecAppliance Report — {target}</title>
 <style>body{{font-family:system-ui,sans-serif;margin:2em}}table{{border-collapse:collapse}}td,th{{border:1px solid #999;padding:.3em .6em}}</style>
@@ -111,15 +143,18 @@ pub fn render_html(data: &Value, version: &str) -> String {
         version_xml = html_escape(version),
         counts = counts_html.join("\n"),
         findings = findings_html,
-        notes = notes_html)
+        notes = notes_html
+    )
 }
 
 pub fn render_sarif(data: &Value, version: &str) -> String {
     let mut results = Vec::new();
     if let Some(arr) = data["findings"].as_array() {
         for f in arr {
-            let sev = Severity::parse(f["severity"].as_str().unwrap_or("INFO")).unwrap_or(Severity::Info);
-            let mut loc = json!({"physicalLocation": {"address": {"absoluteAddress": f["host_ip"]}}});
+            let sev =
+                Severity::parse(f["severity"].as_str().unwrap_or("INFO")).unwrap_or(Severity::Info);
+            let mut loc =
+                json!({"physicalLocation": {"address": {"absoluteAddress": f["host_ip"]}}});
             if let Some(port) = f["port"].as_u64() {
                 loc["physicalLocation"]["address"]["relativeAddress"] = json!(port);
             }
@@ -142,7 +177,8 @@ pub fn render_sarif(data: &Value, version: &str) -> String {
             "results": results,
             "properties": {"status": data["status"], "target": data["target"]},
         }]
-    })).unwrap_or_else(|_| "{}".into())
+    }))
+    .unwrap_or_else(|_| "{}".into())
 }
 
 #[cfg(test)]
@@ -165,7 +201,8 @@ mod tests {
     }
     #[test]
     fn gate_counts() {
-        let data = json!({"findings":[{"severity":"HIGH"},{"severity":"LOW"},{"severity":"CRITICAL"}]});
+        let data =
+            json!({"findings":[{"severity":"HIGH"},{"severity":"LOW"},{"severity":"CRITICAL"}]});
         let c = severity_counts(&data);
         assert_eq!(gate_count_at_or_above(&c, Severity::High), 2);
     }

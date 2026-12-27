@@ -17,10 +17,14 @@ pub enum StorageError {
 }
 
 impl From<rusqlite::Error> for StorageError {
-    fn from(e: rusqlite::Error) -> Self { Self::Sqlite(e.to_string()) }
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Sqlite(e.to_string())
+    }
 }
 
-pub struct Storage { conn: Connection }
+pub struct Storage {
+    conn: Connection,
+}
 
 const DDL: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS scans (id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -65,7 +69,9 @@ const DDL: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_active_connections_host_id ON active_connections(host_id)",
 ];
 
-fn now() -> String { chrono::Utc::now().to_rfc3339() }
+fn now() -> String {
+    chrono::Utc::now().to_rfc3339()
+}
 
 impl Storage {
     pub fn open(path: &Path) -> Result<Self, StorageError> {
@@ -75,7 +81,8 @@ impl Storage {
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+                    let _ =
+                        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
                 }
             }
         }
@@ -95,66 +102,114 @@ impl Storage {
     }
 
     fn schema_version(&self) -> Result<i64, StorageError> {
-        let has: bool = self.conn.query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='schema_version'",
-            [], |r| r.get::<_, i64>(0)).map(|n| n > 0).unwrap_or(false);
-        if !has { return Ok(0); }
-        self.conn.query_row("SELECT COALESCE(MAX(version),0) FROM schema_version", [],
-            |r| r.get(0)).map_err(StorageError::from)
+        let has: bool = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='schema_version'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n > 0)
+            .unwrap_or(false);
+        if !has {
+            return Ok(0);
+        }
+        self.conn
+            .query_row(
+                "SELECT COALESCE(MAX(version),0) FROM schema_version",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(StorageError::from)
     }
 
     fn backup(&self, version: i64) -> Result<(), StorageError> {
         // Best-effort file copy is avoided (WAL); use VACUUM INTO semantics via backup API:
         let path = self.conn.path().unwrap_or("");
-        if path.is_empty() { return Ok(()); }
+        if path.is_empty() {
+            return Ok(());
+        }
         let dest = format!("{path}.bak-v{version}");
         let mut dest_conn = Connection::open(&dest)?;
         let src = &self.conn;
-        let backup = rusqlite::backup::Backup::new(src, &mut dest_conn).map_err(|e| StorageError::Sqlite(e.to_string()))?;
-        backup.run_to_completion(100, std::time::Duration::from_millis(10), None)
+        let backup = rusqlite::backup::Backup::new(src, &mut dest_conn)
+            .map_err(|e| StorageError::Sqlite(e.to_string()))?;
+        backup
+            .run_to_completion(100, std::time::Duration::from_millis(10), None)
             .map_err(|e| StorageError::Sqlite(e.to_string()))?;
         Ok(())
     }
 
     fn migrate(&mut self) -> Result<(), StorageError> {
         let tx = self.conn.transaction().map_err(StorageError::from)?;
-        for sql in DDL { tx.execute_batch(sql)?; }
-        let cur: i64 = tx.query_row("SELECT COALESCE(MAX(version),0) FROM schema_version", [],
-            |r| r.get(0)).unwrap_or(0);
+        for sql in DDL {
+            tx.execute_batch(sql)?;
+        }
+        let cur: i64 = tx
+            .query_row(
+                "SELECT COALESCE(MAX(version),0) FROM schema_version",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
         if cur < SCHEMA_VERSION {
             tx.execute("DELETE FROM schema_version", [])?;
-            tx.execute("INSERT INTO schema_version (version) VALUES (?1)", params![SCHEMA_VERSION])?;
+            tx.execute(
+                "INSERT INTO schema_version (version) VALUES (?1)",
+                params![SCHEMA_VERSION],
+            )?;
         }
         tx.commit().map_err(StorageError::from)?;
         Ok(())
     }
 
-    pub fn create_scan(&self, target: &str, operator: &str, scope: &Value) -> Result<i64, StorageError> {
+    pub fn create_scan(
+        &self,
+        target: &str,
+        operator: &str,
+        scope: &Value,
+    ) -> Result<i64, StorageError> {
         self.conn.execute(
             "INSERT INTO scans (target_range, status, start_time, operator, scope_json)
              VALUES (?1, 'running', ?2, ?3, ?4)",
-            params![target, now(), operator, scope.to_string()])?;
+            params![target, now(), operator, scope.to_string()],
+        )?;
         Ok(self.conn.last_insert_rowid())
     }
 
-    pub fn finish_scan(&self, scan_id: i64, status: &str, coverage: &Coverage, notes: &[String]) -> Result<(), StorageError> {
+    pub fn finish_scan(
+        &self,
+        scan_id: i64,
+        status: &str,
+        coverage: &Coverage,
+        notes: &[String],
+    ) -> Result<(), StorageError> {
         self.conn.execute(
             "UPDATE scans SET status=?1, end_time=?2, coverage_json=?3, notes_json=?4 WHERE id=?5",
-            params![status, now(), serde_json::to_string(coverage).unwrap_or_default(),
-                    serde_json::to_string(&notes.to_vec()).unwrap_or_default(), scan_id])?;
+            params![
+                status,
+                now(),
+                serde_json::to_string(coverage).unwrap_or_default(),
+                serde_json::to_string(&notes.to_vec()).unwrap_or_default(),
+                scan_id
+            ],
+        )?;
         Ok(())
     }
 
     pub fn mark_status(&self, scan_id: i64, status: &str) -> Result<(), StorageError> {
-        self.conn.execute("UPDATE scans SET status=?1, end_time=?2 WHERE id=?3",
-                          params![status, now(), scan_id])?;
+        self.conn.execute(
+            "UPDATE scans SET status=?1, end_time=?2 WHERE id=?3",
+            params![status, now(), scan_id],
+        )?;
         Ok(())
     }
 
     pub fn insert_host(&self, scan_id: i64, host: &HostResult) -> Result<i64, StorageError> {
         self.conn.execute(
             "INSERT INTO hosts (scan_id, ip_address, is_alive, hostname) VALUES (?1,?2,?3,?4)",
-            params![scan_id, host.ip, host.alive as i64, host.hostname])?;
+            params![scan_id, host.ip, host.alive as i64, host.hostname],
+        )?;
         let hid = self.conn.last_insert_rowid();
         for p in &host.ports {
             self.conn.execute(
@@ -165,7 +220,8 @@ impl Storage {
             self.conn.execute(
                 "INSERT INTO derived_ports (scan_id, ip_address, port, service_name, timestamp)
                  VALUES (?1,?2,?3,?4,?5)",
-                params![scan_id, host.ip, p.port as i64, p.service_name, now()])?;
+                params![scan_id, host.ip, p.port as i64, p.service_name, now()],
+            )?;
         }
         Ok(hid)
     }
@@ -175,13 +231,31 @@ impl Storage {
             "INSERT INTO vulnerabilities (host_id, title, severity, description, remediation,
                 port, protocol, target_host, target_ip, target_url)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-            params![host_id, f.title, f.severity.as_str(), f.description, f.remediation,
-                    f.port.map(|p| p as i64), f.protocol, f.host_ip, f.host_ip, f.target_url])?;
+            params![
+                host_id,
+                f.title,
+                f.severity.as_str(),
+                f.description,
+                f.remediation,
+                f.port.map(|p| p as i64),
+                f.protocol,
+                f.host_ip,
+                f.host_ip,
+                f.target_url
+            ],
+        )?;
         Ok(())
     }
 
-    pub fn insert_online_cve(&self, host_id: i64, cve_id: &str, summary: &str,
-                             cvss: Option<f64>, kev: bool, epss: Option<f64>) -> Result<(), StorageError> {
+    pub fn insert_online_cve(
+        &self,
+        host_id: i64,
+        cve_id: &str,
+        summary: &str,
+        cvss: Option<f64>,
+        kev: bool,
+        epss: Option<f64>,
+    ) -> Result<(), StorageError> {
         self.conn.execute(
             "INSERT INTO online_cves (host_id, cve_id, summary, cvss_score, kev, epss_score, timestamp)
              VALUES (?1,?2,?3,?4,?5,?6,?7)",
@@ -209,9 +283,11 @@ impl Storage {
         let mut hosts = Vec::new();
         let mut stmt = self.conn.prepare(
             "SELECT id, ip_address, is_alive, hostname FROM hosts WHERE scan_id=?1 ORDER BY ip_address")?;
-        let host_rows: Vec<(i64, String, bool, Option<String>)> = stmt.query_map(params![scan_id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0, r.get(3)?))
-        })?.collect::<Result<_, _>>()?;
+        let host_rows: Vec<(i64, String, bool, Option<String>)> = stmt
+            .query_map(params![scan_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0, r.get(3)?))
+            })?
+            .collect::<Result<_, _>>()?;
         drop(stmt);
         for (hid, ip, alive, hostname) in host_rows {
             let mut pst = self.conn.prepare(
@@ -223,7 +299,8 @@ impl Storage {
             drop(pst);
             let mut vst = self.conn.prepare(
                 "SELECT title, severity, description, remediation, port, target_url
-                 FROM vulnerabilities WHERE host_id=?1")?;
+                 FROM vulnerabilities WHERE host_id=?1",
+            )?;
             let vulns: Vec<Value> = vst.query_map(params![hid], |r| {
                 Ok(json!({"title": r.get::<_, String>(0)?, "severity": r.get::<_, String>(1)?,
                           "description": r.get::<_, Option<String>>(2)?, "remediation": r.get::<_, Option<String>>(3)?,
@@ -238,8 +315,10 @@ impl Storage {
                           "epss": r.get::<_, Option<f64>>(4)?}))
             })?.collect::<Result<_, _>>()?;
             drop(ost);
-            hosts.push(json!({"id": hid, "ip": ip, "alive": alive, "hostname": hostname,
-                              "ports": ports, "findings": vulns, "online_cves": online}));
+            hosts.push(
+                json!({"id": hid, "ip": ip, "alive": alive, "hostname": hostname,
+                              "ports": ports, "findings": vulns, "online_cves": online}),
+            );
         }
         let mut out = scan;
         out["hosts"] = Value::Array(hosts);
@@ -264,7 +343,8 @@ impl Storage {
     }
 
     pub fn integrity_check(&self) -> Result<String, StorageError> {
-        self.conn.query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))
+        self.conn
+            .query_row("PRAGMA quick_check", [], |r| r.get::<_, String>(0))
             .map_err(StorageError::from)
     }
 }
@@ -280,6 +360,34 @@ fn parse_json_text(s: Option<String>) -> Value {
 mod tests {
     use super::*;
     use secappliance_core::{HostResult, PortResult, Severity};
+
+    #[test]
+    fn existing_db_is_backed_up_before_migration_and_preserved() {
+        let dir = std::env::temp_dir().join(format!("seca-backup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("old.db");
+        {
+            let c = rusqlite::Connection::open(&db).unwrap();
+            c.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER NOT NULL);
+                 INSERT INTO schema_version VALUES (7);
+                 CREATE TABLE marker (v TEXT); INSERT INTO marker VALUES ('keep-me');",
+            )
+            .unwrap();
+        }
+        let s = Storage::open(&db).unwrap();
+        assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
+        let backup = dir.join("old.db.bak-v7");
+        assert!(backup.is_file(), "pre-migration backup must exist");
+        let bc = rusqlite::Connection::open(&backup).unwrap();
+        let v: String = bc
+            .query_row("SELECT v FROM marker", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, "keep-me");
+        assert_eq!(s.integrity_check().unwrap(), "ok");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     #[test]
     fn roundtrip_and_backup() {
         let dir = std::env::temp_dir().join(format!("seca-test-{}", std::process::id()));
@@ -289,15 +397,25 @@ mod tests {
             let s = Storage::open(&db).unwrap();
             assert_eq!(s.schema_version().unwrap(), SCHEMA_VERSION);
             let id = s.create_scan("127.0.0.1", "op", &json!({"a":1})).unwrap();
-            let host = HostResult { ip: "127.0.0.1".into(), hostname: None, alive: true,
-                ports: vec![PortResult { port: 22, protocol: "tcp".into(),
-                    service_name: Some("ssh".into()), banner: Some("SSH-2.0-OpenSSH_8.9".into()),
-                    service_info: Value::Null }] };
+            let host = HostResult {
+                ip: "127.0.0.1".into(),
+                hostname: None,
+                alive: true,
+                ports: vec![PortResult {
+                    port: 22,
+                    protocol: "tcp".into(),
+                    service_name: Some("ssh".into()),
+                    banner: Some("SSH-2.0-OpenSSH_8.9".into()),
+                    service_info: Value::Null,
+                }],
+            };
             let hid = s.insert_host(id, &host).unwrap();
             let mut f = Finding::new("Test Finding", Severity::High);
-            f.port = Some(22); f.host_ip = Some("127.0.0.1".into());
+            f.port = Some(22);
+            f.host_ip = Some("127.0.0.1".into());
             s.insert_finding(hid, &f).unwrap();
-            s.finish_scan(id, "completed", &Coverage::default(), &[]).unwrap();
+            s.finish_scan(id, "completed", &Coverage::default(), &[])
+                .unwrap();
             let data = s.load_scan(id).unwrap();
             assert_eq!(data["findings"][0]["title"], "Test Finding");
             assert_eq!(data["hosts"][0]["ports"][0]["service_name"], "ssh");
@@ -305,7 +423,13 @@ mod tests {
         }
         // Reopen (existing DB preserved, not destroyed).
         let s2 = Storage::open(&db).unwrap();
-        assert_eq!(s2.load_scan(1).unwrap()["findings"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            s2.load_scan(1).unwrap()["findings"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

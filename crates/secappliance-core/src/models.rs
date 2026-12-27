@@ -67,9 +67,18 @@ pub struct Finding {
 
 impl Finding {
     pub fn new(title: impl Into<String>, severity: Severity) -> Self {
-        Self { title: title.into(), severity, description: String::new(),
-               remediation: String::new(), host_ip: None, port: None,
-               protocol: None, target_url: None, evidence: Value::Null, source: String::new() }
+        Self {
+            title: title.into(),
+            severity,
+            description: String::new(),
+            remediation: String::new(),
+            host_ip: None,
+            port: None,
+            protocol: None,
+            target_url: None,
+            evidence: Value::Null,
+            source: String::new(),
+        }
     }
 }
 

@@ -2,7 +2,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct Section { pub attempted: u64, pub succeeded: u64, pub failed: u64, pub skipped: u64 }
+pub struct Section {
+    pub attempted: u64,
+    pub succeeded: u64,
+    pub failed: u64,
+    pub skipped: u64,
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Coverage {
@@ -20,7 +25,9 @@ impl Coverage {
             "skipped" => s.skipped += 1,
             _ => {
                 s.failed += 1;
-                self.failures.entry(kind.into()).or_default()
+                self.failures
+                    .entry(kind.into())
+                    .or_default()
                     .push(format!("{target}: {detail}"));
             }
         }
@@ -29,25 +36,45 @@ impl Coverage {
         self.sections.values().map(|s| s.failed).sum()
     }
     pub fn status(&self) -> ScanStatus {
-        if self.failure_count() > 0 { ScanStatus::Partial } else { ScanStatus::Completed }
+        if self.failure_count() > 0 {
+            ScanStatus::Partial
+        } else {
+            ScanStatus::Completed
+        }
     }
     pub fn failure_notes(&self) -> Vec<String> {
         self.failures.values().flatten().cloned().collect()
     }
     pub fn completeness(&self) -> String {
         let (mut a, mut ok, mut f, mut sk) = (0u64, 0u64, 0u64, 0u64);
-        for s in self.sections.values() { a += s.attempted; ok += s.succeeded; f += s.failed; sk += s.skipped; }
+        for s in self.sections.values() {
+            a += s.attempted;
+            ok += s.succeeded;
+            f += s.failed;
+            sk += s.skipped;
+        }
         format!("attempted {a} / succeeded {ok} / failed {f} / skipped {sk}")
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum ScanStatus { Completed, Partial, Failed, Cancelled, Running }
+pub enum ScanStatus {
+    Completed,
+    Partial,
+    Failed,
+    Cancelled,
+    Running,
+}
 impl ScanStatus {
     pub fn as_str(&self) -> &'static str {
-        match self { Self::Completed => "completed", Self::Partial => "partial",
-                     Self::Failed => "failed", Self::Cancelled => "cancelled", Self::Running => "running" }
+        match self {
+            Self::Completed => "completed",
+            Self::Partial => "partial",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::Running => "running",
+        }
     }
 }
 

@@ -7,7 +7,9 @@ pub mod versioning;
 
 pub use coverage::{Coverage, ScanStatus};
 pub use models::{Finding, HostResult, PortResult, Severity};
-pub use scope::{expand_hosts, count_hosts, is_excluded, is_internal_target, parse_excludes, ScopeError};
+pub use scope::{
+    count_hosts, expand_hosts, is_excluded, is_internal_target, parse_excludes, ScopeError,
+};
 
 /// Escape a value for safe interpolation into HTML text/attributes.
 pub fn html_escape(s: &str) -> String {
@@ -41,7 +43,10 @@ mod tests {
     use super::*;
     #[test]
     fn escapes_html() {
-        assert_eq!(html_escape(r#"<a href="x">&'""#), "&lt;a href=&quot;x&quot;&gt;&amp;&#x27;&quot;");
+        assert_eq!(
+            html_escape(r#"<a href="x">&'""#),
+            "&lt;a href=&quot;x&quot;&gt;&amp;&#x27;&quot;"
+        );
     }
     #[test]
     fn scrubs_secrets() {
