@@ -3,7 +3,9 @@
 **Verdict: CONDITIONALLY READY — v4.0.1 published with restricted claims.**
 Live Windows validation remains outstanding (PENDING), so Windows assessment
 support is explicitly not claimed as validated; the release notes and this
-document state that limitation. All other gates below are verified.
+document state that limitation. Other pending items remain: SSH live
+transport tests, database validation confirmation, and reporting
+validation confirmation (see table) — not all gates are verified.
 
 ## Acceptance criteria
 
