@@ -37,3 +37,19 @@ document state that limitation. All other gates below are verified.
 
 Do not mark any untested platform or capability as verified. v4 build, test,
 CI, packaging, installation, runtime, and release remain Rust-only.
+
+## v4.0.1 release integrity notes (2026-12-27 audit)
+
+- v4.0.1 was built from commit `73259f3`; `main` contains subsequent
+  documentation/workflow changes only. Existing release assets and the
+  `v4.0.1` tag must remain untouched; assets were not rebuilt from `main`.
+- The published v4.0.1 `SHA256SUMS` entries carry a `dist/` path prefix, so
+  `sha256sum -c SHA256SUMS` fails in a plain download directory (hashes
+  themselves verified correct by independent download). The workflow now
+  generates bare filenames; this applies to future releases only.
+- Windows: GitHub Actions runner tests and Windows binary compilation are
+  verified; actual remote assessment against live Windows Server
+  2019/2022 and Windows 10/11 targets remains **PENDING / NOT TESTED**.
+- Linux: documented floor remains **glibc 2.35+**. Symbol inspection shows
+  a highest required symbol of GLIBC_2.34, but runtime testing was only on
+  a glibc 2.39 host, so 2.34 compatibility is not claimed.
