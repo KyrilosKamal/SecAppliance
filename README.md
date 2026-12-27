@@ -2,7 +2,7 @@
 
 # SecAppliance
 
-**Asynchronous Network Security Scanner for Authorized Vulnerability Assessment**
+**Network Security Scanner for Authorized Vulnerability Assessment — v4.0.1 Rust Edition**
 
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Rust CI](https://github.com/KyrilosKamal/SecAppliance/actions/workflows/rust-ci.yml/badge.svg)](https://github.com/KyrilosKamal/SecAppliance/actions/workflows/rust-ci.yml)
