@@ -70,13 +70,13 @@ Pick **one** method:
 ```bash
 # A) Install from GitHub (binary lands in ~/.cargo/bin):
 cargo install --git https://github.com/KyrilosKamal/SecAppliance.git \
-  --branch rust-rewrite --path crates/secappliance-cli
+  --branch rust-rewrite --locked --path crates/secappliance-cli
 
 # B) Build in this checkout and install to ~/.local/bin:
 git clone https://github.com/KyrilosKamal/SecAppliance.git && cd SecAppliance
 ./scripts/install.sh
 #    (equivalent manual steps:)
-#    cargo build --release --workspace
+#    cargo build --release --workspace --locked
 #    cp target/release/secappliance ~/.local/bin/
 
 # C) Docker (multi-stage Rust build; runtime image includes the binary + signatures):
@@ -170,20 +170,21 @@ see [docs/RELEASE_READINESS.md](docs/RELEASE_READINESS.md).
 
 ```bash
 cargo fmt --all -- --check                                       # formatting
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo check --workspace --all-targets --all-features
-cargo test --workspace --all-features                            # unit + integration + smoke
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo check --workspace --all-targets --all-features --locked
+cargo test --workspace --all-features --locked                            # unit + integration + smoke
 cargo audit                                                      # dependency vulnerabilities
 
 # Quick functional smoke of the release binary:
-cargo build --release --workspace
+cargo build --release --workspace --locked
 ./target/release/secappliance scan --target 127.0.0.1 \
   --ports 22,80,443 --format all -o reports
 ```
 
 Expected: fmt/clippy/check clean; tests pass (the 4 live-Windows tests are
 `#[ignore]`d until run against a real Windows host); `cargo audit` exit 0
-(one allowed warning: `chrono` unmaintained). CI runs exactly these steps
+with no warnings (`chrono`, unmaintained per RUSTSEC-2026-0543, was removed
+in favour of std time). CI runs exactly these steps
 on Linux, Windows, and macOS — see `.github/workflows/rust-ci.yml`.
 
 ## Usage reference

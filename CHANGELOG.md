@@ -11,6 +11,13 @@
 - Exit codes 0/1/2/130 and `--format html|json|sarif|all`, `--fail-on` preserved.
 - Not yet released: live Windows platform validation pending (see
   `docs/FEATURE_PARITY.md`).
+- CI hardening: GitHub Actions moved to Node 24 majors
+  (`checkout@v7`, `upload-artifact@v7`, `download-artifact@v8`); the
+  release-packaging matrix also builds on pull requests/manual dispatch
+  (publishing stays tag-only); Docker smoke asserts non-root execution
+  and that no Python interpreter is present in the image.
+- `chrono` removed (unmaintained, RUSTSEC-2026-0543); timestamps use
+  std time only. All documented build/test commands use `--locked`.
 
 # Changelog
 
