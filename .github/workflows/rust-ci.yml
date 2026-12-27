@@ -94,3 +94,45 @@ jobs:
           tool: cargo-audit
       - name: cargo audit (fails on critical/high advisories)
         run: cargo audit
+
+  release:
+    name: Release binaries (${{ matrix.os }})
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release workspace
+        run: cargo build --release --workspace --all-features
+      - name: Package binary
+        shell: bash
+        run: |
+          mkdir -p dist
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp target/release/secappliance.exe dist/
+            cd dist && zip -r ../secappliance-${{ matrix.os }}.zip .
+          else
+            cp target/release/secappliance dist/
+            tar -czf secappliance-${{ matrix.os }}.tar.gz -C dist secappliance
+          fi
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: secappliance-${{ matrix.os }}
+          path: secappliance-${{ matrix.os }}.*
+          if-no-files-found: error
+
+  docker:
+    name: Docker image build (Rust-native, no Python)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t secappliance:ci .
+      - name: Smoke-run container binary
+        run: docker run --rm secappliance:ci --version
