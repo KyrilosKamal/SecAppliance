@@ -1,4 +1,4 @@
-## [4.0.0] — Rust Edition (unreleased, branch `rust-rewrite`)
+## [4.0.0] — Rust Edition (2026-12-27)
 
 - Complete Rust rewrite in a Cargo workspace (`crates/secappliance-*`):
   core, network, scanner, web, tls, vuln, auth, windows, storage, report, cli.
@@ -9,8 +9,9 @@
   auto-trusted (`--accept-unknown-hosts` removed).
 - SQLite schema v8 table set preserved; `.bak-v<N>` backup before migration.
 - Exit codes 0/1/2/130 and `--format html|json|sarif|all`, `--fail-on` preserved.
-- Not yet released: live Windows platform validation pending (see
-  `docs/FEATURE_PARITY.md`).
+- Live Windows platform validation (Server 2019/2022, Windows 10/11)
+  is still pending; Windows assessment is unit-tested with fakes and
+  the live suite is ready in `docs/WINDOWS_VALIDATION.md`.
 - CI hardening: GitHub Actions moved to Node 24 majors
   (`checkout@v7`, `upload-artifact@v7`, `download-artifact@v8`); the
   release-packaging matrix also builds on pull requests/manual dispatch
