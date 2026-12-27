@@ -1,4 +1,4 @@
-name: Rust CI (v4.0.0)
+name: Rust CI
 
 on:
   # Manual dispatch builds the release matrix; with a release_tag input it
