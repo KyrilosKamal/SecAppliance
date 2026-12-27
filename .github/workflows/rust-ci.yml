@@ -158,7 +158,12 @@ jobs:
       - name: Generate SHA-256 checksums
         run: |
           cd dist
+          # Exactly the three expected archives; anything else fails publishing.
+          ls -1 | sort > /tmp/artifacts.txt
+          printf '%s\n' secappliance-macos-latest.tar.gz secappliance-ubuntu-22.04.tar.gz secappliance-windows-latest.zip | sort > /tmp/expected.txt
+          diff /tmp/expected.txt /tmp/artifacts.txt
           sha256sum secappliance-ubuntu-22.04.tar.gz secappliance-windows-latest.zip secappliance-macos-latest.tar.gz > SHA256SUMS
+          sha256sum -c SHA256SUMS
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -179,7 +184,13 @@ jobs:
               echo "Release $RELEASE_TAG already has $ASSETS assets; refusing to overwrite" >&2
               exit 1
             fi
-            # Existing empty release: upload without clobbering (fails on any name clash).
+            # Re-check immediately before upload (race guard); upload without
+            # clobbering so any concurrent asset causes a name-clash failure.
+            ASSETS="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets | length')"
+            if [ "$ASSETS" -gt 0 ]; then
+              echo "Release $RELEASE_TAG gained assets during publish; refusing" >&2
+              exit 1
+            fi
             gh release upload "$RELEASE_TAG" dist/*
           else
             gh release create "$RELEASE_TAG" dist/* --verify-tag --generate-notes
