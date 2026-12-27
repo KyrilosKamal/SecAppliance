@@ -8,6 +8,10 @@ verified until the matrix below is executed and recorded here.
 
 ## Test infrastructure (ready)
 
+Password-auth live checks require a Unix operator host because the secure
+askpass helper is Unix-only. On Windows operator hosts, use a key without a
+passphrase or unlock an encrypted key with `ssh-agent`.
+
 - `crates/secappliance-windows/tests/live_windows.rs` — four `#[ignore]`d
   live tests (env-gated, see file header):
   1. `live_assessment_distinguishes_module_statuses` — full
@@ -36,7 +40,7 @@ verified until the matrix below is executed and recorded here.
 | Check | Server 2019 | Server 2022 | Windows 10 | Windows 11 |
 |---|---|---|---|---|
 | OpenSSH Server install + key auth | ☐ pending | ☐ pending | ☐ pending | ☐ pending |
-| Password auth (askpass) | ☐ pending | ☐ pending | ☐ pending | ☐ pending |
+| Password auth (Unix operator askpass only) | ☐ pending | ☐ pending | ☐ pending | ☐ pending |
 | Unknown host key rejected | ☐ pending | ☐ pending | ☐ pending | ☐ pending |
 | Changed host key rejected | ☐ pending | ☐ pending | ☐ pending | ☐ pending |
 | Connect/command timeout | ☐ pending | ☐ pending | ☐ pending | ☐ pending |

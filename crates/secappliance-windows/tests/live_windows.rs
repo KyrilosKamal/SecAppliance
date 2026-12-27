@@ -8,7 +8,7 @@
 //!   SECA_WIN_PORT          SSH port (default 22)
 //!   SECA_WIN_USERNAME      test account (dedicated, lockout-safe)
 //!   SECA_WIN_KEY           private key path (key auth, preferred), or
-//!   SECA_WIN_PASSWORD      password (password auth; askpass helper, never argv)
+//!   SECA_WIN_PASSWORD      password (Unix operator only; askpass helper, never argv)
 //!   SECA_WIN_KNOWN_HOSTS   known_hosts file containing the host key
 //!                          (unknown/changed keys must FAIL — see test below)
 //!
@@ -123,7 +123,6 @@ async fn live_assessment_distinguishes_module_statuses() {
                     | secappliance_windows::CollectionStatus::SuccessEmpty
                     | secappliance_windows::CollectionStatus::PermissionRestricted
                     | secappliance_windows::CollectionStatus::Unsupported
-                    | secappliance_windows::CollectionStatus::Failed
             ),
             "module {module} has unexpected status {:?} — {}",
             m.status,
@@ -136,6 +135,18 @@ async fn live_assessment_distinguishes_module_statuses() {
             );
         }
     }
+    let inventory = result.modules.iter().find(|m| m.module == "inventory").unwrap();
+    assert!(
+        inventory.status.ok(),
+        "inventory collection must succeed on the live target; got {:?}: {}",
+        inventory.status,
+        inventory.detail
+    );
+    let inventory_data = inventory.data.as_ref().expect("successful inventory must include data");
+    assert!(
+        inventory_data.is_object(),
+        "inventory data must be a structured JSON object"
+    );
     // Discovery: hostname should be present when discovery succeeded.
     if let Some(d) = result.modules.iter().find(|m| m.module == "discovery") {
         if d.status.ok() {

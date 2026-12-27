@@ -22,9 +22,11 @@ network/web/tls/vuln/auth/windows → core).
   same range format as Python); optional online enrichment (CIRCL, CISA
   KEV, FIRST EPSS) only when `--online`.
 - **secappliance-auth** — SSH transport via the system OpenSSH client:
-  strict host-key checking against known_hosts, key auth
-  (`-o BatchMode=yes -i key -o IdentitiesOnly=yes`), password auth via
-  a 0600 askpass helper fed from the environment/prompt (never argv).
+  strict host-key checking against known_hosts, public-key-only auth
+  (`-i key -o IdentitiesOnly=yes`, BatchMode when no passphrase prompt is
+  needed), password and key-passphrase auth via a private 0700 askpass
+  directory with a 0600 secret file on Unix (never argv or child environment);
+  non-Unix operators require key auth and ssh-agent for encrypted keys.
   Bounded concurrent connections; a small async connection pool reuses
   one `ssh` invocation per command (OpenSSH has no persistent session
   API for one-shot exec; reuse = pooled config + bounded fan-out).

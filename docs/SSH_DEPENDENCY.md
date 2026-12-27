@@ -12,8 +12,8 @@ When credentials are used, the CLI verifies the client before scanning:
    (platform-aware; `PATHEXT` honoured on Windows).
 2. Execute `<ssh> -V` (5s timeout); parse the version
    (`OpenSSH_10.6p2`, `OpenSSH_for_Windows_9.5p1`, …).
-3. Require **OpenSSH ≥ 7.4** (all features used — `StrictHostKeyChecking=yes`,
-   `IdentitiesOnly`, `SSH_ASKPASS_REQUIRE=force` — predate it; anything
+3. Require **OpenSSH ≥ 8.4** (all features used — `StrictHostKeyChecking=yes`,
+   `IdentitiesOnly`, `SSH_ASKPASS_REQUIRE=force` — are supported; anything
    modern qualifies).
 4. On failure, exit 1 with install instructions (below). Success prints:
    `SSH client: /usr/bin/ssh (OpenSSH_10.6p2 …)`.
@@ -46,14 +46,19 @@ secappliance scan -t HOST -u USER --ssh-executable /path/to/ssh ...
   verifying the fingerprint through a trusted channel:
   `ssh-keyscan -p 22 HOST >> ~/.ssh/known_hosts`.
 - **Key auth** (preferred): `--ssh-key ~/.ssh/id_ed25519` with
-  `IdentitiesOnly=yes`, `BatchMode=yes` (no agent/key discovery surprises);
-  `SECAPPLIANCE_PASSWORD`, when set, is the key passphrase only.
-- **Password auth**: never in argv. On Linux/macOS the password is written
-  to a `0600` temp file read by an askpass helper (deleted after use);
-  the child environment carries only the file *path*. On a Windows
-  operator host, OpenSSH's askpass runs a program rather than a shell
-  script, so the helper falls back to an environment variable —
-  **key auth is recommended on Windows operators**.
+  `IdentitiesOnly=yes` and public-key-only authentication. Use `ssh-agent`
+  to unlock encrypted keys when available. On Unix, an explicitly supplied
+  key passphrase is passed through the same private askpass helper as login
+  passwords; `SECAPPLIANCE_PASSWORD` can supply it, but is visible in the
+  operator process environment. On non-Unix operator hosts, use an unencrypted
+  key or unlock the key with `ssh-agent`.
+- **Password auth**: supported only on Unix operator hosts. Passwords are
+  never placed in argv or the child environment. The secret is written to a
+  `0600` file inside an unpredictable `0700` temporary directory created
+  atomically; the helper and secret file are removed when the SSH operation
+  ends. Prefer the no-echo prompt over `SECAPPLIANCE_PASSWORD`, which is
+  visible in the operator process environment. Non-Unix operators must use
+  SSH key authentication.
 - **Injection hardening**: hostnames/usernames are validated before argv
   construction (leading-dash/whitespace/`@` rejected), the destination is
   a single `user@host` argv entry, and commands are passed as one argv
@@ -67,5 +72,5 @@ secappliance scan -t HOST -u USER --ssh-executable /path/to/ssh ...
 | `Host key verification failed` | Key not in known_hosts — verify fingerprint out-of-band, then `ssh-keyscan`. Never bypass. |
 | `REMOTE HOST IDENTIFICATION HAS CHANGED` | Host key changed: investigate before updating known_hosts. |
 | `Permission denied (publickey)` | Wrong key/passphrase or server `AuthorizedKeysFile` mismatch (Windows admins use `administrators_authorized_keys`). |
-| Password prompts ignored on Windows operator | Use key authentication (see above). |
+| Password authentication rejected on non-Unix operator | Configure SSH key authentication; no password is passed through the process environment. |
 | `timed out` | Check reachability/port (`--ssh-port`), firewall, sshd listening. |

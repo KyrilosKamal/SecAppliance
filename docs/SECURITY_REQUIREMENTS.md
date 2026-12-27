@@ -7,12 +7,17 @@ Carried over from the Python controls; verified by unit tests where noted.
   pinned and re-validated; web redirects only follow in-scope destinations;
   credentials never sent to a range without `--creds-all-hosts`, nor to a
   host whose auth port was not scanned open.
-- **Credentials**: passwords never in argv/logs/reports (prompt or
-  `SECAPPLIANCE_PASSWORD` env; key passphrase separate). Password auth
-  uses a 0600 askpass file read by a helper (password not present in the
-  child environment on Linux/macOS; deleted after use; key auth
-  recommended for Windows operators). Host/username values are validated
-  against option injection before argv construction.
+- **Credentials**: `SshAuth` and `WindowsAuth` redact passwords and key
+  passphrases from `Debug` output. Secrets never enter argv or reports.
+  Unix operators use an atomically created `0700` temporary directory with
+  `0600` secret files for askpass; the child receives only the secret-file
+  path, and RAII cleanup removes the helper and secret. This supports both
+  login passwords and explicitly supplied key passphrases. Prefer no-echo
+  prompts or `ssh-agent`; `SECAPPLIANCE_PASSWORD` is visible in the operator
+  process environment and emits a warning. Non-Unix operators fail closed
+  for password/encrypted-key askpass and must use key auth (unlocked through
+  `ssh-agent` where necessary). Host/username values are validated before
+  argv construction.
 - **SSH host keys**: `StrictHostKeyChecking=yes` + explicit
   `UserKnownHostsFile`. Unknown/changed keys fail closed — there is no
   auto-trust flag in v4.0.0 (`--accept-unknown-hosts` from v3 is removed;

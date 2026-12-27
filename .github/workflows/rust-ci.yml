@@ -3,25 +3,26 @@ name: Rust CI (v4.0.0)
 on:
   push:
     branches: [rust-rewrite]
-    paths:
-      - "crates/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "config/**"
-      - ".github/workflows/rust-ci.yml"
-      - "docs/**"
+    tags: ['v*']
   pull_request:
     paths:
-      - "crates/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "config/**"
-      - ".github/workflows/rust-ci.yml"
-      - "docs/**"
+      - 'crates/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'config/**'
+      - 'migrations/**'
+      - 'templates/**'
+      - 'scripts/**'
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'README.md'
+      - 'CHANGELOG.md'
+      - 'SECURITY.md'
+      - '.github/workflows/rust-ci.yml'
+      - 'docs/**'
 
 permissions:
   contents: read
-  security-events: write
 
 concurrency:
   group: rust-ci-${{ github.ref }}
@@ -92,11 +93,11 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit
-      - name: cargo audit (fails on critical/high advisories)
+      - name: cargo audit
         run: cargo audit
 
-  release:
-    name: Release binaries (${{ matrix.os }})
+  release-build:
+    name: Release binary (${{ matrix.os }})
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ${{ matrix.os }}
     strategy:
@@ -107,25 +108,52 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Build release workspace
-        run: cargo build --release --workspace --all-features
-      - name: Package binary
+      - name: Build release binary
+        run: cargo build --release -p secappliance-cli --all-features
+      - name: Package Windows binary
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          New-Item -ItemType Directory -Force dist/config | Out-Null
+          Copy-Item target/release/secappliance.exe dist/
+          Copy-Item config/signatures.json, config/cve_signatures.json dist/config/
+          Compress-Archive -Path dist/* -DestinationPath secappliance-windows-latest.zip
+      - name: Package Unix binary
+        if: runner.os != 'Windows'
         shell: bash
         run: |
-          mkdir -p dist
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            cp target/release/secappliance.exe dist/
-            cd dist && zip -r ../secappliance-${{ matrix.os }}.zip .
-          else
-            cp target/release/secappliance dist/
-            tar -czf secappliance-${{ matrix.os }}.tar.gz -C dist secappliance
-          fi
-      - name: Upload release artifact
+          mkdir -p dist/config
+          cp target/release/secappliance dist/
+          cp config/signatures.json config/cve_signatures.json dist/config/
+          tar -czf secappliance-${{ matrix.os }}.tar.gz -C dist secappliance config
+      - name: Upload packaged binary
         uses: actions/upload-artifact@v4
         with:
           name: secappliance-${{ matrix.os }}
           path: secappliance-${{ matrix.os }}.*
           if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release assets
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [fmt, clippy, test, audit, release-build, docker]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download platform binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: secappliance-*
+          path: dist
+          merge-multiple: true
+      - name: Generate SHA-256 checksums
+        run: sha256sum dist/* > dist/SHA256SUMS
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes
 
   docker:
     name: Docker image build (Rust-native, no Python)

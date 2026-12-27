@@ -10,13 +10,25 @@ pub enum WindowsAuthMethod {
     Password,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WindowsAuth {
     pub username: String,
     pub method: WindowsAuthMethod,
     pub key_file: Option<PathBuf>,
     pub password: Option<String>,
     pub passphrase: Option<String>,
+}
+
+impl std::fmt::Debug for WindowsAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WindowsAuth")
+            .field("username", &self.username)
+            .field("method", &self.method)
+            .field("key_file", &self.key_file)
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .field("passphrase", &self.passphrase.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 impl WindowsAuth {
@@ -79,6 +91,17 @@ mod tests {
     use super::*;
     #[test]
     fn validation() {
+        let secret_auth = WindowsAuth {
+            username: "admin".into(),
+            method: WindowsAuthMethod::Password,
+            key_file: None,
+            password: Some("do-not-log-password".into()),
+            passphrase: Some("do-not-log-passphrase".into()),
+        };
+        let debug = format!("{secret_auth:?}");
+        assert!(!debug.contains("do-not-log-password"));
+        assert!(!debug.contains("do-not-log-passphrase"));
+        assert!(debug.contains("REDACTED"));
         let key = WindowsAuth {
             username: "admin".into(),
             method: WindowsAuthMethod::Key,

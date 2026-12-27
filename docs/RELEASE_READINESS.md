@@ -1,29 +1,35 @@
 # Release Readiness — SecAppliance v4.0.0 (Rust Edition)
 
-**Verdict: NOT release-ready.** One blocker remains open (live Windows
-validation). Everything verifiable in this environment passes; do not tag
-v4.0.0 until the Windows matrix in `docs/WINDOWS_VALIDATION.md` is executed.
+**Verdict: NOT release-ready.** Live Windows validation remains outstanding.
+Do not publish v4.0.0 until the Windows validation matrix is executed or the
+supported-platform claims are formally narrowed and documented.
 
 ## Acceptance criteria
 
-| Requirement | Criteria | Status | Evidence |
-|---|---|---|---|
-| Rust formatting | CI passes | ✅ locally green, CI defined | `cargo fmt --all -- --check` clean (rustup stable 1.101 / rustfmt 1.12); `.github/workflows/rust-ci.yml` fmt job |
-| Clippy | No unresolved warnings | ✅ locally green, CI defined | `cargo clippy --workspace --all-targets --all-features -- -D warnings` clean |
-| Workspace tests | All pass | ✅ | `cargo test --workspace --all-features`: **36 passed, 0 failed, 4 ignored** (ignored = live-Windows tests requiring a real target) |
-| Dependency audit | No unresolved critical/high | ✅ | `cargo audit` (0.23.0, advisory DB 2026): **0 vulnerabilities**, exit 0. Initial run found RUSTSEC-2026-0459 (medium, libsqlite3-sys 0.30.1) → fixed by rusqlite 0.32→0.44. One allowed warning: chrono unmaintained (RUSTSEC-2026-0543, no fixed upgrade; chrono used only for timestamps — risk accepted, revisit if a maintained replacement is adopted) |
-| Windows Server testing | Actual environments tested | ❌ **BLOCKER** | No Server 2019/2022 target available; suite + setup script + matrix ready in docs/WINDOWS_VALIDATION.md |
-| Windows desktop testing | Supported versions tested | ❌ **BLOCKER** | Same — Win10/11 matrix pending |
-| SSH dependency | Detection + docs verified | ✅ | Startup `ssh -V` detection (≥7.4), `--ssh-executable`/`SECAPPLIANCE_SSH_EXECUTABLE`, platform PATH+PATHEXT, injection validation, 0600 askpass file; unit tests + manual CLI checks; docs/SSH_DEPENDENCY.md |
-| Feature parity | All features accounted for | ✅ accounted | docs/FEATURE_PARITY.md (Windows row explicitly Pending live validation) |
-| Security regression | Required tests pass | ✅ (unit/fixture scope) | Scope/redirect/host-key/credential/offline tests in workspace suite; loopback smoke via binary |
-| Database | Migration + backup verified | ✅ | Storage tests: fresh create, schema-v8 roundtrip, pre-migration `.bak-v<N>` backup with data preserved, integrity check |
-| Reporting | HTML/JSON/SARIF verified | ✅ | Report unit tests (escaping, SARIF shape) + binary loopback smoke producing all three formats |
-| Documentation | Guides updated | ✅ | SSH_DEPENDENCY, WINDOWS_VALIDATION, CI_VALIDATION, RELEASE_BLOCKERS, RELEASE_READINESS + updated parity/migration/security docs |
+| Requirement | Criteria | Current evidence / status |
+|---|---|---|
+| Rust formatting | `cargo fmt --all -- --check` passes | Previously reported clean; must be confirmed by GitHub Actions for this commit |
+| Clippy | Workspace has no denied warnings | Previously reported clean; must be confirmed by GitHub Actions for this commit |
+| Workspace tests | All non-ignored tests pass on Ubuntu, Windows, macOS | Previously reported 36 passed, 0 failed, 4 ignored; current CI run required |
+| Dependency audit | No unresolved unacceptable advisories | Previously reported 0 vulnerabilities and one accepted unmaintained-dependency warning; rerun `cargo audit` |
+| Windows Server 2019/2022 | Real target validation | **OPEN — release blocker** |
+| Windows 10/11 | Real target validation | **OPEN — release blocker** |
+| SSH transport | Strict host-key checking, secure credential handling, timeouts, output caps | Unix password and key-passphrase askpass hardened in this pass; non-Unix askpass authentication now fails closed and requires SSH agent for encrypted keys; live transport tests still required |
+| Feature coverage | Every supported feature maps to Rust implementation and Rust-native regression tests | `docs/FEATURE_PARITY.md`; no Python execution or test comparison is part of v4 |
+| Database | Schema-v8 migration, backup, integrity | Existing storage tests; confirm in CI |
+| Reporting | HTML/JSON/SARIF output and escaping | Existing report tests and CLI loopback smoke; confirm in CI |
+| Release pipeline | Tag builds all OS binaries and publishes assets | Workflow configured; must verify with a release-candidate tag after CI gates pass |
 
-## Outstanding (must close before tagging)
+## Outstanding release blockers
 
-1. Execute `docs/WINDOWS_VALIDATION.md` matrix on Server 2019, Server 2022,
-   Windows 10, Windows 11 (or formally narrow claimed platform support).
-2. Confirm `rust-ci.yml` green on GitHub Actions (incl. Windows/macOS jobs).
-3. Optional: full Python-vs-Rust fixture diffing on identical lab targets.
+1. Execute the live Windows matrix in `docs/WINDOWS_VALIDATION.md` on
+   Windows Server 2019, Server 2022, Windows 10, and Windows 11, or explicitly
+   narrow the support matrix.
+2. Confirm the latest GitHub Actions run is green on all three operating
+   systems, including formatting, Clippy, tests, dependency audit, and Docker.
+3. Validate the tag-based release workflow using a release-candidate tag;
+   confirm that Linux, Windows, and macOS archives are attached to a GitHub
+   Release and that no release is published from an unvalidated commit.
+
+Do not mark any untested platform or capability as verified. v4 build, test,
+CI, packaging, installation, runtime, and release remain Rust-only.

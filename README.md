@@ -78,15 +78,16 @@ git clone https://github.com/KyrilosKamal/SecAppliance.git && cd SecAppliance
 #    cargo build --release --workspace
 #    cp target/release/secappliance ~/.local/bin/
 
-# C) Docker (multi-stage Rust build; runtime image has the binary only):
+# C) Docker (multi-stage Rust build; runtime image includes the binary + signatures):
 docker build -t secappliance .
 docker run --rm secappliance scan --help
 ```
 
 > The signature databases live in `config/` (`signatures.json`,
-> `cve_signatures.json`). When running from a checkout they are found
-> automatically; for an installed/copied binary either run it from the
-> repo root or set `SECAPPLIANCE_CONFIG_DIR=/path/to/config`.
+> `cve_signatures.json`). They are included beside the binary in release
+> archives and copied to `~/.local/bin/config` by `scripts/install.sh`.
+> When using `cargo install`, set `SECAPPLIANCE_CONFIG_DIR` to the checkout's
+> `config/` directory or copy the two JSON files beside the installed binary.
 
 ## Step 3 — Verify the installation
 
@@ -156,8 +157,7 @@ secappliance scan --target 10.0.0.5 -p 22 --windows-assessment \
   --i-have-authorization --windows-username administrator \
   --ssh-key ~/.ssh/id_ed25519 \
   --windows-collect inventory,network,security,events --format all
-# Password auth instead of key: add --windows-auth password and either
-# set SECAPPLIANCE_PASSWORD or enter it at the no-echo prompt.
+# Windows operator hosts must use SSH keys (password askpass is Unix-only).
 ```
 
 Full details: [docs/SSH_DEPENDENCY.md](docs/SSH_DEPENDENCY.md) ·
@@ -187,9 +187,10 @@ on Linux, Windows, and macOS — see `.github/workflows/rust-ci.yml`.
 
 ## Usage reference
 
-Passwords are never accepted as command-line arguments: use key
-authentication, the `SECAPPLIANCE_PASSWORD` environment variable, or the
-no-echo prompt.
+Passwords are never accepted as command-line arguments. On Unix operator
+hosts, use the no-echo prompt for login passwords; `SECAPPLIANCE_PASSWORD`
+is supported but visible in the operator process environment. Windows
+operator hosts must use SSH keys; unlock encrypted keys with `ssh-agent`.
 
 | Option | Meaning |
 |---|---|
@@ -213,7 +214,7 @@ no-echo prompt.
 ## Configuration
 
 Environment variables: `SECAPPLIANCE_DATA_DIR` (scan database location),
-`SECAPPLIANCE_PASSWORD` (SSH password or key passphrase),
+`SECAPPLIANCE_PASSWORD` (SSH password or key passphrase; avoid because it is visible in the operator process environment),
 `SECAPPLIANCE_SSH_EXECUTABLE` (explicit `ssh` path),
 `SECAPPLIANCE_CONFIG_DIR` (signature files location).
 

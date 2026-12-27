@@ -1,40 +1,44 @@
-# CI Validation
+# CI Validation — Rust-only v4.0.0
 
-Workflow: `.github/workflows/rust-ci.yml` (separate from the Python CI in
-`ci.yml`, which still runs the preserved Python suite).
+Workflow: `.github/workflows/rust-ci.yml`.
 
-| Job | Command | Gate |
+| Job | Trigger | Command / output |
 |---|---|---|
-| Format | `cargo fmt --all -- --check` | fails the workflow |
-| Clippy | `cargo clippy --workspace --all-targets --all-features -- -D warnings` | fails |
-| Check | `cargo check --workspace --all-targets --all-features` | fails |
-| Test | `cargo test --workspace --all-features` on Ubuntu/Windows/macOS; log uploaded as artifact `test-results-<os>` | fails |
-| Audit | `cargo audit` (cargo-audit via taiki-e/install-action) | fails on vulnerabilities |
+| Format | Branch pushes, pull requests, and version tags | `cargo fmt --all -- --check` |
+| Clippy | Branch pushes, pull requests, and version tags | `cargo clippy --workspace --all-targets --all-features -- -D warnings` |
+| Workspace check/tests | Ubuntu, Windows, macOS | `cargo check --workspace --all-targets --all-features`; `cargo test --workspace --all-features` |
+| Dependency audit | Branch pushes, pull requests, and version tags | `cargo audit` |
+| Docker | Branch pushes, pull requests, and version tags | Build image and run `secappliance --version` |
+| Release build | `v*` tags | Build and package native binaries for Linux, Windows, macOS |
+| GitHub Release publish | After all release builds succeed | Upload all three platform archives (binary + signature JSON files + SHA-256 checksums) to the matching GitHub Release |
 
-Toolchain: `dtolnay/rust-toolchain@stable` (+ rustfmt/clippy components
-where required), dependencies cached with `Swatinem/rust-cache`.
+The release workflow is tag-triggered independently of branch path filters. A
+version tag such as `v4.0.0` therefore starts the CI gates and release jobs.
+The publish job alone receives `contents: write`; all other jobs retain
+read-only repository permissions.
 
-## Local verification (2026 release-hardening pass)
+## Local verification
 
-Run in the development environment with an isolated rustup toolchain
-(stable 1.101, rustfmt 1.12, clippy 0.1.101 — the base image's bundled
-cargo lacked the fmt/clippy components):
+Run these commands from the repository root with a stable Rust toolchain and
+the `rustfmt` and `clippy` components installed:
 
-- `cargo fmt --all` applied; `--check` clean afterwards.
-- `cargo clippy --workspace --all-targets --all-features -- -D warnings`
-  clean (fixed: dead HSTS helper code, manual-map, `&PathBuf`→`&Path`,
-  unused imports/deps, `rust-version` workspace inheritance). The single
-  remaining `#[allow(deprecated)]` covers rustls `ring::default_provider`
-  with a technical justification at the site.
-- `cargo test --workspace --all-features` green (see RELEASE_READINESS.md
-  for counts).
-- `cargo audit`: see RELEASE_READINESS.md for the recorded result.
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo check --workspace --all-targets --all-features
+cargo test --workspace --all-features
+cargo audit
+```
 
-Release job (tag-triggered `v*`): builds `--release` binaries per OS and
-uploads them as artifacts. Docker job builds the Rust-native image and
-smoke-runs `secappliance --version` in the container. No step installs or
-invokes Python (verified by grep; see docs/PYTHON_REMOVAL.md).
+The test workflow retains per-platform logs as GitHub Actions artifacts.
+The CI configuration installs and invokes only Rust tooling and the GitHub
+Actions/Docker tooling required for the corresponding jobs. No Python runtime,
+package manager, test runner, or Python-based comparison is part of v4 CI.
 
-Note: formatting was produced by rustfmt 1.12 (stable). Other rustfmt
-versions may reflow differently; CI pins the stable toolchain channel so
-results are reproducible.
+## Release limitations
+
+A green CI run does not substitute for live Windows target validation. The
+ignored live tests in `crates/secappliance-windows/tests/live_windows.rs`
+require real Windows OpenSSH Server targets. Follow
+[`WINDOWS_VALIDATION.md`](WINDOWS_VALIDATION.md) and record results before
+claiming support for a Windows version.

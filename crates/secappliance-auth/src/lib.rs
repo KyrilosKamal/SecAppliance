@@ -1,8 +1,9 @@
 //! SSH transport (system OpenSSH client) + Linux remote assessment.
 //!
-//! Security invariants: StrictHostKeyChecking=yes always (never
-//! auto-trust), passwords never in argv/logs (0600 askpass helper fed
-//! from the child environment only), bounded output/timeouts/concurrency.
+//! Security invariants: StrictHostKeyChecking=yes always (never auto-trust),
+//! authentication secrets are redacted from Debug output and never placed in
+//! argv; Unix password auth uses an atomic private askpass directory. Output,
+//! timeouts, and concurrency are bounded.
 
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -14,13 +15,26 @@ use tokio::sync::Semaphore;
 
 pub const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum SshAuth {
     Key {
         key_file: PathBuf,
         passphrase: Option<String>,
     },
-    Password(String), // never Debug-printed by callers; treat as secret
+    Password(String),
+}
+
+impl std::fmt::Debug for SshAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Key { key_file, passphrase } => f
+                .debug_struct("Key")
+                .field("key_file", key_file)
+                .field("passphrase", &passphrase.as_ref().map(|_| "[REDACTED]"))
+                .finish(),
+            Self::Password(_) => f.debug_tuple("Password").field(&"[REDACTED]").finish(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -92,10 +106,9 @@ pub trait SshRunner: Send + Sync {
         vec![]
     }
 }
-
-/// Minimum OpenSSH client version (2017): StrictHostKeyChecking=yes,
-/// IdentitiesOnly and SSH_ASKPASS_REQUIRE=force are all available.
-pub const MIN_SSH_VERSION: (u32, u32) = (7, 4);
+/// Minimum OpenSSH version required for SSH_ASKPASS_REQUIRE=force.
+/// The environment variable was introduced in OpenSSH 8.4.
+pub const MIN_SSH_VERSION: (u32, u32) = (8, 4);
 
 #[derive(Debug, Clone)]
 pub struct SshClientInfo {
@@ -292,7 +305,7 @@ pub fn build_ssh_args(
     command: &str,
     askpass: Option<&Path>,
 ) -> Vec<String> {
-    let mut a: Vec<String> = vec![
+    let mut args = vec![
         "-p".into(),
         cfg.port.to_string(),
         "-o".into(),
@@ -302,7 +315,7 @@ pub fn build_ssh_args(
             + &cfg
                 .known_hosts
                 .as_ref()
-                .map(|p| p.display().to_string())
+                .map(|path| path.display().to_string())
                 .unwrap_or_else(|| "~/.ssh/known_hosts".into()),
         "-o".into(),
         format!("ConnectTimeout={}", cfg.connect_timeout.as_secs()),
@@ -311,18 +324,33 @@ pub fn build_ssh_args(
         "-o".into(),
         "LogLevel=ERROR".into(),
     ];
-    if let SshAuth::Key { key_file, .. } = &cfg.auth {
-        a.push("-o".into());
-        a.push("BatchMode=yes".into());
-        a.push("-i".into());
-        a.push(key_file.display().to_string());
-    } else if askpass.is_some() {
-        a.push("-o".into());
-        a.push("NumberOfPasswordPrompts=1".into());
+
+    match &cfg.auth {
+        SshAuth::Key {
+            key_file,
+            passphrase,
+        } => {
+            args.extend(["-o".into(), "PreferredAuthentications=publickey".into()]);
+            args.push("-o".into());
+            if passphrase.is_some() && askpass.is_some() {
+                args.push("NumberOfPasswordPrompts=1".into());
+            } else {
+                args.push("BatchMode=yes".into());
+            }
+            args.push("-i".into());
+            args.push(key_file.display().to_string());
+        }
+        SshAuth::Password(_) => {
+            args.extend(["-o".into(), "PreferredAuthentications=password".into()]);
+            if askpass.is_some() {
+                args.extend(["-o".into(), "NumberOfPasswordPrompts=1".into()]);
+            }
+        }
     }
-    a.push(format!("{}@{}", cfg.username, host));
-    a.push(command.to_string());
-    a
+
+    args.push(format!("{}@{}", cfg.username, host));
+    args.push(command.to_string());
+    args
 }
 
 pub fn classify_ssh_failure(stderr: &str, timed_out: bool) -> SshErrorKind {
@@ -345,66 +373,94 @@ pub fn classify_ssh_failure(stderr: &str, timed_out: bool) -> SshErrorKind {
 
 struct AskpassGuard {
     path: PathBuf,
-    pw_file: Option<PathBuf>,
+    pw_file: PathBuf,
+    dir: PathBuf,
 }
+
 impl AskpassGuard {
-    fn create(password: &str) -> Option<Self> {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-        let uniq = format!("{}-{n}", std::process::id());
-        Self::create_impl(password, &uniq)
-    }
-
     #[cfg(unix)]
-    fn create_impl(password: &str, uniq: &str) -> Option<Self> {
-        use std::os::unix::fs::PermissionsExt;
-        // Password lives ONLY in a 0600 file read by the helper;
-        // the child environment carries just the file's path.
-        let dir = std::env::temp_dir();
-        let pw_file = dir.join(format!("secappliance-askpass-pw-{uniq}"));
-        let path = dir.join(format!("secappliance-askpass-{uniq}"));
-        std::fs::write(&pw_file, password).ok()?;
-        let _ = std::fs::set_permissions(&pw_file, std::fs::Permissions::from_mode(0o600));
-        let script = "#!/bin/sh\nf=\"$SECAPPLIANCE_ASKPASS_FILE\"\ncat \"$f\"\nrm -f \"$f\"\n";
-        std::fs::write(&path, script).ok()?;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700));
-        Some(Self {
-            path,
-            pw_file: Some(pw_file),
-        })
+    fn create(password: &str) -> Option<Self> {
+        use std::io::{Read, Write};
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+
+        // Use OS randomness for an unpredictable directory name, then rely on
+        // atomic create_dir + mode 0700 to prevent pre-created path/symlink
+        // attacks in a shared temporary directory.
+        let mut nonce = [0u8; 16];
+        std::fs::File::open("/dev/urandom")
+            .ok()?
+            .read_exact(&mut nonce)
+            .ok()?;
+        let suffix: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+        let dir = std::env::temp_dir().join(format!(
+            "secappliance-askpass-{}-{suffix}",
+            std::process::id()
+        ));
+        let mut dir_builder = std::fs::DirBuilder::new();
+        dir_builder.mode(0o700);
+        dir_builder.create(&dir).ok()?;
+
+        let pw_file = dir.join("password");
+        let path = dir.join("askpass");
+        let create_private_file = |file_path: &Path, mode: u32| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(mode)
+                .open(file_path)
+        };
+
+        let mut password_file = match create_private_file(&pw_file, 0o600) {
+            Ok(file) => file,
+            Err(_) => {
+                let _ = std::fs::remove_dir(&dir);
+                return None;
+            }
+        };
+        if password_file.write_all(password.as_bytes()).is_err() {
+            let _ = std::fs::remove_file(&pw_file);
+            let _ = std::fs::remove_dir(&dir);
+            return None;
+        }
+        drop(password_file);
+
+        let script = r#"#!/bin/sh
+cat "$SECAPPLIANCE_ASKPASS_FILE"
+printf '\n'
+"#;
+        let mut helper = match create_private_file(&path, 0o700) {
+            Ok(file) => file,
+            Err(_) => {
+                let _ = std::fs::remove_file(&pw_file);
+                let _ = std::fs::remove_dir(&dir);
+                return None;
+            }
+        };
+        if helper.write_all(script.as_bytes()).is_err() {
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(&pw_file);
+            let _ = std::fs::remove_dir(&dir);
+            return None;
+        }
+        drop(helper);
+
+        Some(Self { path, pw_file, dir })
     }
 
+    // Askpass for passwords and encrypted-key passphrases is unsupported on non-Unix
+    // operator hosts until a helper with an explicit restrictive Windows ACL
+    // can be created. Callers fail closed and must use SSH key authentication (unlocked via ssh-agent where needed).
     #[cfg(not(unix))]
-    fn create_impl(password: &str, uniq: &str) -> Option<Self> {
-        // Windows operator hosts: OpenSSH's askpass runs a program, not a
-        // shell script, so the env-var helper is the fallback; Windows
-        // process environments are not world-readable like /proc.
-        // Key auth is recommended on Windows (see docs/SSH_DEPENDENCY.md).
-        let _ = password;
-        let dir = std::env::temp_dir();
-        let path = dir.join(format!("secappliance-askpass-{uniq}.bat"));
-        let script = "@echo off\r\necho %SECAPPLIANCE_SSH_PASSWORD%\r\n";
-        std::fs::write(&path, script).ok()?;
-        Some(Self {
-            path,
-            pw_file: None,
-        })
+    fn create(_password: &str) -> Option<Self> {
+        None
     }
 }
+
 impl Drop for AskpassGuard {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
-        if let Some(f) = &self.pw_file {
-            let _ = std::fs::remove_file(f);
-        }
-    }
-}
-
-fn pw_or_empty(auth: &SshAuth) -> &str {
-    match auth {
-        SshAuth::Password(p) => p.as_str(),
-        _ => "",
+        let _ = std::fs::remove_file(&self.pw_file);
+        let _ = std::fs::remove_dir(&self.dir);
     }
 }
 
@@ -420,6 +476,7 @@ impl SystemSshRunner {
             semaphore: Arc::new(Semaphore::new(max_concurrent.max(1))),
         }
     }
+
     pub fn config(&self) -> &SshConfig {
         &self.cfg
     }
@@ -434,8 +491,33 @@ impl SshRunner for SystemSshRunner {
             .await
             .map_err(|_| SshError::new(SshErrorKind::ConnectionFailure, "semaphore closed"))?;
         self.cfg.validate_for(host)?;
-        let askpass = if matches!(self.cfg.auth, SshAuth::Password(_)) {
-            AskpassGuard::create(pw_or_empty(&self.cfg.auth))
+
+        let askpass_secret = match &self.cfg.auth {
+            SshAuth::Password(password) => Some(password.as_str()),
+            SshAuth::Key {
+                passphrase: Some(passphrase),
+                ..
+            } => Some(passphrase.as_str()),
+            SshAuth::Key {
+                passphrase: None, ..
+            } => None,
+        };
+
+        #[cfg(not(unix))]
+        if askpass_secret.is_some() {
+            return Err(SshError::new(
+                SshErrorKind::AuthFailure,
+                "password and encrypted-key askpass authentication are disabled on this operator platform; use an SSH key without a passphrase or unlock it with ssh-agent",
+            ));
+        }
+
+        let askpass = if let Some(secret) = askpass_secret {
+            Some(AskpassGuard::create(secret).ok_or_else(|| {
+                SshError::new(
+                    SshErrorKind::ConnectionFailure,
+                    "could not create a private SSH askpass directory; authentication was not attempted",
+                )
+            })?)
         } else {
             None
         };
@@ -443,7 +525,7 @@ impl SshRunner for SystemSshRunner {
             &self.cfg,
             host,
             command,
-            askpass.as_ref().map(|g| g.path.as_path()),
+            askpass.as_ref().map(|guard| guard.path.as_path()),
         );
         let ssh_path = self
             .cfg
@@ -457,19 +539,13 @@ impl SshRunner for SystemSshRunner {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .kill_on_drop(true);
-        if let (Some(guard), SshAuth::Password(pw)) = (&askpass, &self.cfg.auth) {
-            // Password is never placed in this process's argv or (on unix)
-            // environment. The child inherits only the 0600 file's path so
-            // /proc/<pid>/environ cannot reveal the secret.
-            match &guard.pw_file {
-                Some(f) => {
-                    cmd.env("SECAPPLIANCE_ASKPASS_FILE", f.as_os_str());
-                }
-                None => {
-                    cmd.env("SECAPPLIANCE_SSH_PASSWORD", pw);
-                }
-            }
-            cmd.env("SSH_ASKPASS", askpass.as_ref().unwrap().path.as_os_str());
+        // Do not forward the application's credential input variable to ssh.
+        cmd.env_remove("SECAPPLIANCE_PASSWORD");
+        if let Some(guard) = &askpass {
+            // The child receives only a path to a 0600 secret file; neither
+            // the password nor key passphrase is placed in argv or env.
+            cmd.env("SECAPPLIANCE_ASKPASS_FILE", guard.pw_file.as_os_str());
+            cmd.env("SSH_ASKPASS", guard.path.as_os_str());
             cmd.env("SSH_ASKPASS_REQUIRE", "force");
             cmd.env("DISPLAY", ":0");
         }
@@ -600,6 +676,87 @@ pub async fn collect_linux<R: SshRunner>(runner: &R, host: &str) -> Result<Value
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auth_debug_output_redacts_passwords_and_passphrases() {
+        let password = SshAuth::Password("do-not-log-this-password".into());
+        let password_debug = format!("{password:?}");
+        assert!(!password_debug.contains("do-not-log-this-password"));
+        assert!(password_debug.contains("REDACTED"));
+
+        let key = SshAuth::Key {
+            key_file: PathBuf::from("/tmp/id_test"),
+            passphrase: Some("do-not-log-this-passphrase".into()),
+        };
+        let key_debug = format!("{key:?}");
+        assert!(!key_debug.contains("do-not-log-this-passphrase"));
+        assert!(key_debug.contains("REDACTED"));
+
+        let cfg = SshConfig {
+            auth: SshAuth::Password("do-not-log-this-password".into()),
+            ..Default::default()
+        };
+        assert!(!format!("{cfg:?}").contains("do-not-log-this-password"));
+    }
+
+    #[test]
+    fn ssh_auth_modes_are_explicit_and_do_not_leak_secrets() {
+        let key_cfg = SshConfig {
+            username: "scanner".into(),
+            auth: SshAuth::Key {
+                key_file: PathBuf::from("/tmp/id_test"),
+                passphrase: Some("key-secret".into()),
+            },
+            ..Default::default()
+        };
+        let key_args = build_ssh_args(
+            &key_cfg,
+            "192.0.2.10",
+            "whoami",
+            Some(Path::new("/tmp/askpass")),
+        );
+        assert!(key_args
+            .iter()
+            .any(|arg| arg == "PreferredAuthentications=publickey"));
+        assert!(key_args
+            .iter()
+            .any(|arg| arg == "NumberOfPasswordPrompts=1"));
+        assert!(!key_args.iter().any(|arg| arg == "BatchMode=yes"));
+        assert!(!key_args.iter().any(|arg| arg.contains("key-secret")));
+
+        let password_cfg = SshConfig {
+            username: "scanner".into(),
+            auth: SshAuth::Password("login-secret".into()),
+            ..Default::default()
+        };
+        let password_args = build_ssh_args(
+            &password_cfg,
+            "192.0.2.10",
+            "whoami",
+            Some(Path::new("/tmp/askpass")),
+        );
+        assert!(password_args
+            .iter()
+            .any(|arg| arg == "PreferredAuthentications=password"));
+        assert!(password_args
+            .iter()
+            .any(|arg| arg == "NumberOfPasswordPrompts=1"));
+        assert!(!password_args.iter().any(|arg| arg.contains("login-secret")));
+    }
+
+    #[cfg(not(unix))]
+    #[tokio::test]
+    async fn password_auth_fails_closed_on_non_unix_operator_hosts() {
+        let cfg = SshConfig {
+            username: "scanner".into(),
+            auth: SshAuth::Password("must-not-enter-environment".into()),
+            ..Default::default()
+        };
+        let runner = SystemSshRunner::new(cfg, 1);
+        let err = runner.run("127.0.0.1", "whoami").await.unwrap_err();
+        assert_eq!(err.kind, SshErrorKind::AuthFailure);
+        assert!(err.detail.contains("key authentication"));
+    }
     #[test]
     fn strict_hostkey_argv_and_no_secrets() {
         let cfg = SshConfig {
@@ -620,12 +777,31 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn askpass_uses_private_atomic_files_and_cleans_up() {
+        use std::os::unix::fs::PermissionsExt;
+        let guard = AskpassGuard::create("test-password").expect("private askpass created");
+        let dir_mode = std::fs::metadata(&guard.dir).unwrap().permissions().mode() & 0o777;
+        let password_mode =
+            std::fs::metadata(&guard.pw_file).unwrap().permissions().mode() & 0o777;
+        let helper_mode =
+            std::fs::metadata(&guard.path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(password_mode, 0o600);
+        assert_eq!(helper_mode, 0o700);
+        assert_eq!(std::fs::read_to_string(&guard.pw_file).unwrap(), "test-password");
+        let dir = guard.dir.clone();
+        drop(guard);
+        assert!(!dir.exists(), "askpass directory must be removed on drop");
+    }
+
     #[test]
     fn ssh_version_parsing_and_floor() {
         assert_eq!(parse_ssh_version("OpenSSH_10.6p2 Debian"), Some((10, 6)));
         assert_eq!(parse_ssh_version("OpenSSH_for_Windows_9.5p1"), Some((9, 5)));
         assert!(parse_ssh_version("something else").is_none());
-        assert!((7, 4) >= MIN_SSH_VERSION && (6, 9) < MIN_SSH_VERSION);
+        assert!((8, 4) >= MIN_SSH_VERSION && (8, 3) < MIN_SSH_VERSION);
     }
     #[test]
     fn host_and_user_injection_rejected() {

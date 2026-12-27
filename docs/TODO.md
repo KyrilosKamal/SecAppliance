@@ -39,8 +39,10 @@
   and the materializing builder path remains for in-memory/fake
   databases. A disk-spooled grouping pass would remove the last
   inventory-proportional state.
-- **Package restructure / PyPI publication**: install is from GitHub
-  (`pipx`/`pip` with a version tag) until then.
+- **Native distribution**: produce signed or checksummed platform archives
+  from GitHub Releases, then consider native package-manager manifests
+  (winget, Homebrew, distro packages). v4 is distributed as Rust binaries;
+  Python package publication is not part of the project roadmap.
 - **Active web testing (DAST)**: web coverage is static/configuration
   only (headers, TLS configuration, Server disclosure); SQL
   injection, XSS, authentication bypass, SSRF, file upload, business

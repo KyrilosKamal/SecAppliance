@@ -1,14 +1,14 @@
 # Release Blockers — v4.0.0
 
-| # | Limitation | Status | Evidence / resolution |
+| # | Limitation | Status | Evidence / required action |
 |---|---|---|---|
-| 1 | rustfmt/clippy unavailable locally; no Rust CI | **Resolved** | Isolated rustup stable installed for the dev pass; `cargo fmt --check` + clippy `-D warnings` clean locally; `.github/workflows/rust-ci.yml` added (fmt/clippy/check/test on Linux+Windows+macOS/audit, cache, artifact test results). Re-run on CI infrastructure before tagging. |
-| 2 | Windows live validation (Server 2019/2022, Win10/11) not performed | **OPEN — release blocker** | Infrastructure delivered: `tests/live_windows.rs` (4 env-gated live tests), `scripts/windows/setup-openssh-server.ps1`, matrix in `docs/WINDOWS_VALIDATION.md`. No Windows target was available; every matrix cell remains ☐ pending. Windows support must not be claimed until executed and recorded. |
-| 3 | System OpenSSH client dependency implicit/unvalidated | **Resolved** | Startup detection (`detect_ssh_client`): explicit `--ssh-executable` / `SECAPPLIANCE_SSH_EXECUTABLE` / platform PATH+PATHEXT search, `ssh -V` execution + version parse, ≥7.4 floor, actionable errors; host/username argv-injection validation; password moved out of the child environment (0600 askpass file on Unix). See `docs/SSH_DEPENDENCY.md`. |
-| 4 | Dependency audit status unknown | **Resolved** | `cargo audit` exit 0 after rusqlite 0.32→0.44 fixed RUSTSEC-2026-0459 (medium). 0 vulnerabilities; 1 allowed warning (chrono unmaintained, no fixed upgrade — risk accepted in RELEASE_READINESS.md). |
-| 5 | Python suite parity re-verification | **Partially verified** | Rust loopback smoke + unit suite green; full Python-vs-Rust fixture diff (identical environments) not executed — tracked in FEATURE_PARITY.md. |
+| 1 | Rust formatting and lint gates | Configured; current commit pending CI | `.github/workflows/rust-ci.yml` runs rustfmt and Clippy with warnings denied. |
+| 2 | Windows live validation (Server 2019/2022, Win10/11) | **OPEN — release blocker** | `crates/secappliance-windows/tests/live_windows.rs` and `docs/WINDOWS_VALIDATION.md`; run against real targets and record the results. |
+| 3 | System OpenSSH client dependency | Implemented; live transport validation pending | Startup version detection, strict known_hosts, validated argv, bounded execution. Unix password and key-passphrase askpass use a private 0700 directory and 0600 secret file; non-Unix operator hosts require key authentication, with encrypted keys unlocked by ssh-agent. |
+| 4 | Dependency audit | Previously reported clean; rerun in current CI | `cargo audit`; reassess the accepted chrono maintenance advisory before release. |
+| 5 | Feature coverage | Rust-native parity tests and documented limitations | `docs/FEATURE_PARITY.md`; verify every supported feature with Rust tests/fixtures. Do not execute or depend on the archived Python implementation. |
+| 6 | Python footprint in v4 | **Resolved by design; verify active paths** | Rust-only source, build, CI, test, packaging, runtime. Historical v2/v3 release notes and migration records may mention Python, but must not be invoked or required. |
+| 7 | Release asset publication | Configured; tag-run verification pending | Tag-triggered cross-platform builds followed by a single GitHub Release publication job. |
 
-| 6 | Python footprint in the Rust release (runtime/deps/build/CI) | **Resolved** | Python implementation removed from `rust-rewrite` (archived on `main` + git history only; see docs/PYTHON_REMOVAL.md). No `.py` files, no Python CI/Dockerfile/packaging; Rust-only CI incl. release-binary and Docker jobs; grep verification recorded in PYTHON_REMOVAL.md. |
-
-v4.0.0 must not be tagged while blocker #2 (and any unresolved #4 finding
-above low/info) remains open.
+v4.0.0 must not be tagged as a stable release while blocker #2 remains open
+or while current CI reports unresolved security or build failures.

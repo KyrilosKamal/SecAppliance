@@ -21,8 +21,8 @@ Deliberately not used:
 - **mainline `ssh` crates (russh)**: evaluated; API churn (0.67.x) and
   known-hosts plumbing made the system-OpenSSH-client transport the
   lower-risk choice. Limitation: operator machine needs an `ssh`
-  binary; password auth uses an askpass helper (documented in
-  `secappliance-auth`). Windows targets need OpenSSH Server (in-box
+  binary; Unix password and encrypted-key passphrase auth use a private askpass
+  directory; non-Unix operators require key authentication. Windows targets need OpenSSH Server (in-box
   capability on Server 2019+/Win10+).
 - **Tera/Askama**: HTML report is a small fixed template; hand-escaped
   string building avoids a template-engine dependency and its escaping
