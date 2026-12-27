@@ -1295,6 +1295,7 @@ dependencies = [
 name = "secappliance-web"
 version = "4.0.1"
 dependencies = [
+ "ipnet",
  "reqwest",
  "secappliance-core",
  "serde",

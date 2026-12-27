@@ -722,21 +722,11 @@ async fn run_scan(
             let is_https_port = matches!(p.port, 443 | 8443);
             let scheme = if is_https_port { "https" } else { "http" };
             let url = format!("{scheme}://{ip}:{}", p.port);
-            let allowed_hosts: HashSet<String> = hosts.iter().map(|h| h.to_string()).collect();
-            let target_owned = args.target.clone();
-            let resp = web_client
-                .fetch_scoped(&url, &|u: &str| {
-                    url::Url::parse(u)
-                        .ok()
-                        .map(|pu| {
-                            let h = pu.host_str().unwrap_or("");
-                            allowed_hosts.contains(h)
-                                || h == target_owned
-                                || pu.host_str().map(|_| h == ip.to_string()).unwrap_or(false)
-                        })
-                        .unwrap_or(false)
-                })
-                .await;
+            let scope = secappliance_web::RedirectScope {
+                authorized: hosts.to_vec(),
+                excludes: parse_excludes(&args.exclude).unwrap_or_default(),
+            };
+            let resp = web_client.fetch_scoped(&url, &scope).await;
             match resp {
                 Ok(r) => {
                     coverage.record("web", &ip.to_string(), "success", "");

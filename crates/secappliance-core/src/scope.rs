@@ -36,7 +36,7 @@ pub fn parse_excludes(values: &[String]) -> Result<Vec<IpNet>, ScopeError> {
         .iter()
         .map(|v| {
             v.parse::<IpnetOrIp>()
-                .map(|x| x.net)
+                .map(|x| normalize_net(x.net))
                 .map_err(|_| ScopeError::InvalidExclude(v.clone(), "not an IP or CIDR".into()))
         })
         .collect()
@@ -58,18 +58,44 @@ impl std::str::FromStr for IpnetOrIp {
     }
 }
 
+/// Normalize IPv4-mapped IPv6 (::ffff:a.b.c.d) to IPv4; ordinary IPv6 unchanged.
+pub fn normalize_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map(IpAddr::V4)
+            .unwrap_or(IpAddr::V6(v6)),
+        v4 => v4,
+    }
+}
+
+fn normalize_net(net: IpNet) -> IpNet {
+    if let IpNet::V6(n) = net {
+        if let Some(v4) = n.network().to_ipv4_mapped() {
+            if n.prefix_len() >= 96 {
+                if let Ok(m) = Ipv4Net::new(v4, n.prefix_len() - 96) {
+                    return IpNet::V4(m);
+                }
+            }
+        }
+    }
+    net
+}
+
 pub fn is_excluded(ip: IpAddr, excludes: &[IpNet]) -> bool {
-    excludes.iter().any(|n| n.contains(&ip))
+    let ip = normalize_ip(ip);
+    excludes.iter().any(|n| normalize_net(*n).contains(&ip))
 }
 
 pub fn is_internal_target(target: &str) -> bool {
     if target.trim().eq_ignore_ascii_case("localhost") {
         return true;
     }
-    let Ok(net) = target
-        .parse::<IpNet>()
-        .or_else(|_| target.parse::<IpAddr>().map(IpNet::from))
-    else {
+    let Ok(net) = target.parse::<IpNet>().map(normalize_net).or_else(|_| {
+        target
+            .parse::<IpAddr>()
+            .map(|ip| IpNet::from(normalize_ip(ip)))
+    }) else {
         return false; // any other hostname is external
     };
     internal_nets().iter().any(|n| {
@@ -128,7 +154,7 @@ pub fn expand_hosts(
     cap: usize,
     _limit: u128,
 ) -> Result<Vec<IpAddr>, ScopeError> {
-    if let Ok(ip) = target.parse::<IpAddr>() {
+    if let Ok(ip) = target.parse::<IpAddr>().map(normalize_ip) {
         return Ok(if is_excluded(ip, excludes) {
             vec![]
         } else {
@@ -197,6 +223,38 @@ mod tests {
         assert!(!is_internal_target("example.com"));
         assert!(validate_authorization("8.8.8.8", true).is_ok());
         assert!(validate_authorization("8.8.8.8", false).is_err());
+    }
+    #[test]
+    fn ipv4_mapped_ipv6_exclusions() {
+        let mapped: IpAddr = "::ffff:10.0.0.9".parse().unwrap();
+        for ex in [
+            "10.0.0.9",
+            "10.0.0.0/24",
+            "::ffff:10.0.0.9",
+            "::ffff:10.0.0.0/120",
+        ] {
+            let e = parse_excludes(&[ex.into()]).unwrap();
+            assert!(is_excluded(mapped, &e), "{ex}");
+            assert!(is_excluded("10.0.0.9".parse().unwrap(), &e), "{ex}");
+        }
+        // boundary + ordinary v6 + mixed
+        let e = parse_excludes(&["10.0.0.0/30".into(), "2001:db8::/32".into()]).unwrap();
+        assert!(is_excluded("::ffff:10.0.0.3".parse().unwrap(), &e));
+        assert!(!is_excluded("::ffff:10.0.0.4".parse().unwrap(), &e));
+        assert!(is_excluded("2001:db8::1".parse().unwrap(), &e));
+        assert!(!is_excluded("2001:db9::1".parse().unwrap(), &e));
+        assert_eq!(
+            normalize_ip("2001:db8::1".parse().unwrap()).to_string(),
+            "2001:db8::1"
+        );
+        assert!(expand_hosts(
+            "::ffff:10.0.0.9",
+            &parse_excludes(&["10.0.0.9".into()]).unwrap(),
+            0,
+            0
+        )
+        .unwrap()
+        .is_empty());
     }
     #[test]
     fn excludes_and_counts() {

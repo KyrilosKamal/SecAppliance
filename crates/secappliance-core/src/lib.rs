@@ -8,7 +8,8 @@ pub mod versioning;
 pub use coverage::{Coverage, ScanStatus};
 pub use models::{Finding, HostResult, PortResult, Severity};
 pub use scope::{
-    count_hosts, expand_hosts, is_excluded, is_internal_target, parse_excludes, ScopeError,
+    count_hosts, expand_hosts, is_excluded, is_internal_target, normalize_ip, parse_excludes,
+    ScopeError,
 };
 
 /// Escape a value for safe interpolation into HTML text/attributes.
