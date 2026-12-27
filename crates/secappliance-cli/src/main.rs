@@ -19,10 +19,30 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
-const VERSION: &str = "4.0.0";
+const VERSION: &str = "4.0.1";
 
 #[derive(Parser)]
-#[command(name = "secappliance", version = VERSION, about = "SecAppliance — Network Security Scanner (Rust Edition)")]
+#[command(
+    name = "secappliance",
+    version = VERSION,
+    about = "SecAppliance — Network Security Scanner (Rust Edition)",
+    long_about = "SecAppliance — Network Security Scanner (Rust Edition)\n\n\
+        Host discovery, TCP scanning, banner/service fingerprinting, web and \
+        TLS assessment, offline vulnerability signatures with optional online \
+        enrichment, credentialed Linux SSH and Windows OpenSSH + PowerShell \
+        assessment, and HTML/JSON/SARIF reports. A default scan makes zero \
+        external calls.\n\n\
+        All scan flags live on the `scan` subcommand — run \
+        `secappliance scan --help` for the full list (--target, --ports, \
+        --web-ports, --format, --online, --username/--ssh-key, \
+        --windows-assessment, --fail-on, and more).",
+    after_help = "Examples:\n  \
+        secappliance scan -t 192.168.1.0/24 --operator \"Your Name\" --i-have-authorization\n  \
+        secappliance scan -t 10.0.0.5 --ports 1-1024 --web-ports 80,443 --format all\n  \
+        secappliance scan -t 10.0.0.10 --online --fail-on high\n\n\
+        Authorized use only: scan only systems you own or have explicit \
+        written permission to test."
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Cmd>,

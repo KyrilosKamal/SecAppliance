@@ -55,9 +55,14 @@ pub struct Signatures {
     pub ssl_errors: Vec<Value>,
 }
 
+/// Signature databases embedded in the binary so `cargo install` works
+/// without a config/ directory beside the executable. An on-disk file at
+/// the resolved path still takes precedence.
+const EMBEDDED_SIGNATURES: &str = include_str!("../../../config/signatures.json");
+const EMBEDDED_CVE_DB: &str = include_str!("../../../config/cve_signatures.json");
+
 pub fn load_signatures(path: &str) -> Result<(Signatures, Vec<String>), VulnError> {
-    let text =
-        std::fs::read_to_string(path).map_err(|e| VulnError::Io(path.into(), e.to_string()))?;
+    let text = std::fs::read_to_string(path).unwrap_or_else(|_| EMBEDDED_SIGNATURES.to_string());
     let v: Value =
         serde_json::from_str(&text).map_err(|e| VulnError::Io(path.into(), e.to_string()))?;
     let mut errors = Vec::new();
@@ -160,8 +165,7 @@ pub struct CveDb {
 }
 
 pub fn load_cve_db(path: &str) -> Result<CveDb, VulnError> {
-    let text =
-        std::fs::read_to_string(path).map_err(|e| VulnError::Io(path.into(), e.to_string()))?;
+    let text = std::fs::read_to_string(path).unwrap_or_else(|_| EMBEDDED_CVE_DB.to_string());
     serde_json::from_str(&text).map_err(|e| VulnError::Io(path.into(), e.to_string()))
 }
 
