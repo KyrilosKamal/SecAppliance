@@ -7,7 +7,7 @@
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Rust CI](https://github.com/KyrilosKamal/SecAppliance/actions/workflows/rust-ci.yml/badge.svg)](https://github.com/KyrilosKamal/SecAppliance/actions/workflows/rust-ci.yml)
 
-SecAppliance v4.0.0 is a **native Rust application**: host discovery, TCP
+SecAppliance v4.0.1 is a **native Rust application**: host discovery, TCP
 scanning, banner/service fingerprinting, web and TLS assessment, offline
 vulnerability signatures with optional online enrichment, credentialed
 Linux SSH and Windows OpenSSH + PowerShell assessment, SQLite scan history,
@@ -92,7 +92,7 @@ docker run --rm secappliance scan --help
 ## Step 3 — Verify the installation
 
 ```bash
-secappliance --version     # expect: secappliance 4.0.0
+secappliance --version     # expect: secappliance 4.0.1
 secappliance scan --help   # option list incl. --windows-* options
 ```
 

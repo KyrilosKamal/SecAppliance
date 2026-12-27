@@ -1,4 +1,4 @@
-# SecAppliance v4.0.0 — Rust-native image. No Python anywhere in the build.
+# SecAppliance v4.0.1 — Rust-native image. No Python anywhere in the build.
 FROM rust:1.89-slim-bookworm AS build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
