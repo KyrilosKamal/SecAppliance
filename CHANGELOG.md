@@ -1,3 +1,17 @@
+## [4.0.0] — Rust Edition (unreleased, branch `rust-rewrite`)
+
+- Complete Rust rewrite in a Cargo workspace (`crates/secappliance-*`):
+  core, network, scanner, web, tls, vuln, auth, windows, storage, report, cli.
+- **Breaking**: WinRM removed (no `pywinrm`, no `-a winrm`,
+  no `--allow-insecure-winrm-http`). Windows assessment is now OpenSSH +
+  PowerShell (`--windows-assessment`, `--ssh-port`, `--windows-username`,
+  `--windows-auth`, `--windows-collect`); SSH host keys are never
+  auto-trusted (`--accept-unknown-hosts` removed).
+- SQLite schema v8 table set preserved; `.bak-v<N>` backup before migration.
+- Exit codes 0/1/2/130 and `--format html|json|sarif|all`, `--fail-on` preserved.
+- Not yet released: live Windows platform validation pending (see
+  `docs/FEATURE_PARITY.md`).
+
 # Changelog
 
 All notable changes to SecAppliance are documented here. The format follows

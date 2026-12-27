@@ -38,3 +38,7 @@ dist/
 
 # Packaging build artifacts
 *.egg-info/
+
+# Rust
+/target/
+/target

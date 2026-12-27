@@ -27,6 +27,31 @@ It discovers live hosts, scans ports, grabs service banners, checks web services
 
 ---
 
+## SecAppliance v4.0.0 — Rust Edition (branch `rust-rewrite`)
+
+A complete Rust rewrite now lives in `crates/` (Cargo workspace, 11 crates)
+alongside the preserved Python v3.4.2 implementation. WinRM is removed;
+Windows assessment is OpenSSH + PowerShell (`--windows-assessment`).
+
+```bash
+cargo build --release --workspace
+./target/release/secappliance --version            # secappliance 4.0.0
+./target/release/secappliance scan -t 192.168.1.0/24 --format all -o reports
+# Windows host (OpenSSH Server required; host key must already be in known_hosts):
+./target/release/secappliance scan -t 10.0.0.5 -p 22 --windows-assessment \
+  --i-have-authorization --windows-username administrator --ssh-key ~/.ssh/id_ed25519 \
+  --windows-collect inventory,network,security,events --format all
+```
+
+Status is tracked honestly in `docs/FEATURE_PARITY.md` (live Windows
+Server 2019/2022 + Windows 10/11 validation is still pending — mocked
+tests do not prove platform compatibility). See `docs/RUST_REWRITE_PLAN.md`,
+`docs/ARCHITECTURE.md`, `docs/SECURITY_REQUIREMENTS.md`,
+`docs/DEPENDENCY_ANALYSIS.md`, and `docs/MIGRATION_NOTES.md`.
+Python v3.4.2 documentation follows below.
+
+---
+
 ## Table of Contents
 
 | | |
