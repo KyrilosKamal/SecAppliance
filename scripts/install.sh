@@ -9,7 +9,7 @@ command -v cargo >/dev/null 2>&1 || {
   echo "error: cargo not found. Install Rust via https://rustup.rs first." >&2
   exit 1
 }
-cargo build --release --workspace
+cargo build --release --workspace --locked
 mkdir -p "$PREFIX/bin/config"
 cp target/release/secappliance "$PREFIX/bin/secappliance"
 cp config/signatures.json config/cve_signatures.json "$PREFIX/bin/config/"
