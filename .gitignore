@@ -18,13 +18,6 @@ reports/
 *.p12
 *.pfx
 
-# Python
-__pycache__/
-*.py[cod]
-.venv/
-.pytest_cache/
-.coverage
-htmlcov/
 
 # Local scratch space and build artifacts
 .DS_Store

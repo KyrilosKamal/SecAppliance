@@ -30,6 +30,11 @@ cargo lacked the fmt/clippy components):
   for counts).
 - `cargo audit`: see RELEASE_READINESS.md for the recorded result.
 
+Release job (tag-triggered `v*`): builds `--release` binaries per OS and
+uploads them as artifacts. Docker job builds the Rust-native image and
+smoke-runs `secappliance --version` in the container. No step installs or
+invokes Python (verified by grep; see docs/PYTHON_REMOVAL.md).
+
 Note: formatting was produced by rustfmt 1.12 (stable). Other rustfmt
 versions may reflow differently; CI pins the stable toolchain channel so
 results are reproducible.

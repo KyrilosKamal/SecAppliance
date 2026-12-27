@@ -1,5 +1,9 @@
 # Feature Parity — Python v3.4.2 → Rust v4.0.0
 
+> The Python implementation was removed from this branch when v4.0.0 went
+> Rust-only (archived on `main`; see docs/PYTHON_REMOVAL.md). This table
+> is the historical parity record.
+
 | Python feature | Rust implementation | Status | Tests |
 |---|---|---|---|
 | Async host discovery + TCP port scan (`core/network_scanner.py`) | `secappliance-network` (bounded semaphore, timeouts) | Complete | `crates/secappliance-network` unit tests; CLI loopback smoke |

@@ -8,5 +8,7 @@
 | 4 | Dependency audit status unknown | **Resolved** | `cargo audit` exit 0 after rusqlite 0.32→0.44 fixed RUSTSEC-2026-0459 (medium). 0 vulnerabilities; 1 allowed warning (chrono unmaintained, no fixed upgrade — risk accepted in RELEASE_READINESS.md). |
 | 5 | Python suite parity re-verification | **Partially verified** | Rust loopback smoke + unit suite green; full Python-vs-Rust fixture diff (identical environments) not executed — tracked in FEATURE_PARITY.md. |
 
+| 6 | Python footprint in the Rust release (runtime/deps/build/CI) | **Resolved** | Python implementation removed from `rust-rewrite` (archived on `main` + git history only; see docs/PYTHON_REMOVAL.md). No `.py` files, no Python CI/Dockerfile/packaging; Rust-only CI incl. release-binary and Docker jobs; grep verification recorded in PYTHON_REMOVAL.md. |
+
 v4.0.0 must not be tagged while blocker #2 (and any unresolved #4 finding
 above low/info) remains open.

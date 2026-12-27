@@ -1,9 +1,10 @@
 # Migration Notes — Python v3.4.2 → Rust v4.0.0
 
-- **Branch/layout**: Python code remains untouched in the repo root; the
-  Rust workspace lives in `crates/` on branch `rust-rewrite`. The Python
-  CLI (`python main.py`) and Rust CLI (`cargo run -p secappliance-cli`)
-  coexist until parity is signed off.
+- **Branch/layout**: the Python implementation has been **removed** from
+  the `rust-rewrite` branch (v4.0.0 is Rust-only; see
+  docs/PYTHON_REMOVAL.md). It remains archived on the `main` branch and in
+  git history for reference. The Rust workspace is the whole application:
+  `cargo build --release --workspace` produces the `secappliance` binary.
 - **WinRM removed**: `-a winrm`, `--allow-insecure-winrm-http`, and the
   `pywinrm` dependency are gone. Windows assessment is OpenSSH +
   PowerShell (`--windows-assessment`). `--auth-type` now accepts only

@@ -21,8 +21,8 @@ Please **do not open a public issue** for a security problem. Use GitHub's
 private vulnerability reporting for this repository (Security tab → *Report a
 vulnerability*) and include:
 
-- the version (`secappliance --version` or `python main.py --version`), your
-  Python version and OS;
+- the version (`secappliance --version`), your
+  OS and Rust/toolchain version if built from source;
 - the command line used (remove credentials and target names you cannot share);
 - what you expected, what happened, and a minimal way to reproduce it.
 
