@@ -75,14 +75,200 @@ pub fn generate_reports(
     Ok(paths)
 }
 
+const REPORT_CSS: &str = include_str!("report.css");
+
+fn risk_index(counts: &BTreeMap<String, usize>) -> u32 {
+    let weighted: f64 = counts
+        .iter()
+        .map(|(sev, n)| {
+            let w = match sev.as_str() {
+                "CRITICAL" => 15.0,
+                "HIGH" => 8.0,
+                "MEDIUM" => 4.0,
+                "LOW" => 1.0,
+                _ => 0.5,
+            };
+            w * *n as f64
+        })
+        .sum();
+    (1.5 * weighted).min(100.0) as u32
+}
+
+fn risk_grade(index: u32) -> (&'static str, &'static str) {
+    match index {
+        0 => ("A", "info"),
+        1..=19 => ("B", "low"),
+        20..=39 => ("C", "medium"),
+        40..=69 => ("D", "high"),
+        _ => ("F", "critical"),
+    }
+}
+
 pub fn render_html(data: &Value, version: &str) -> String {
-    let e = |v: &Value| html_escape(&v.to_string());
     let s = |v: &Value| html_escape(v.as_str().unwrap_or(""));
     let counts = severity_counts(data);
     let total: usize = counts.values().sum();
-    let status = s(&data["status"]);
-    let target = s(&data["target"]);
-    let operator = s(&data["operator"]);
+    let index = risk_index(&counts);
+    let (grade, grade_class) = risk_grade(index);
+    let hosts = data["hosts"].as_array().cloned().unwrap_or_default();
+    let alive = hosts
+        .iter()
+        .filter(|h| h["alive"].as_bool().unwrap_or(false))
+        .count();
+    let open_ports: usize = hosts
+        .iter()
+        .map(|h| h["ports"].as_array().map(|p| p.len()).unwrap_or(0))
+        .sum();
+    let online_cves: usize = hosts
+        .iter()
+        .map(|h| h["online_cves"].as_array().map(|p| p.len()).unwrap_or(0))
+        .sum();
+    let date = s(&data["start_time"]);
+    let date = date.get(..10).unwrap_or(&date).to_string();
+
+    // Scope table from the recorded scope JSON.
+    let scope = &data["scope"];
+    let scope_row = |label: &str, value: String| {
+        format!("<tr><th>{label}</th><td>{}</td></tr>", html_escape(&value))
+    };
+    let yes_no = |v: &Value| {
+        if v.as_bool().unwrap_or(false) {
+            "Yes"
+        } else {
+            "No"
+        }
+        .to_string()
+    };
+    let join = |v: &Value| {
+        v.as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|x| match x {
+                        Value::String(t) => t.clone(),
+                        other => other.to_string(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| "none".into())
+    };
+    let scope_html = [
+        scope_row("Target", data["target"].as_str().unwrap_or("").into()),
+        scope_row("Excluded", join(&scope["exclude"])),
+        scope_row("Status", data["status"].as_str().unwrap_or("").into()),
+        scope_row("Offline mode", yes_no(&scope["offline"])),
+        scope_row("Credentialed", yes_no(&scope["credentialed"])),
+        scope_row("Authorization attested", yes_no(&scope["authorized"])),
+        scope_row("Windows assessment", yes_no(&scope["windows_assessment"])),
+        scope_row("Network ports", join(&scope["ports"])),
+        scope_row("Web ports", join(&scope["web_ports"])),
+        scope_row(
+            "Resolved addresses (pinned)",
+            join(&scope["resolved_addresses"]),
+        ),
+    ]
+    .join(
+        "
+",
+    );
+
+    // Open ports & services.
+    let mut ports_html = String::new();
+    for h in &hosts {
+        if let Some(ports) = h["ports"].as_array() {
+            for p in ports {
+                ports_html.push_str(&format!(
+                    "<tr><td>{}</td><td>{}/{}</td><td>{}</td><td>{}</td></tr>",
+                    s(&h["ip"]),
+                    p["port"]
+                        .as_u64()
+                        .map(|n| n.to_string())
+                        .unwrap_or_default(),
+                    s(&p["protocol"]),
+                    s(&p["service_name"]),
+                    s(&p["banner"])
+                ));
+            }
+        }
+    }
+    if ports_html.is_empty() {
+        ports_html = "<tr><td colspan=\"4\">No open ports observed.</td></tr>".into();
+    }
+
+    // Finding cards, highest severity first.
+    let sev_rank = |sev: &str| match sev {
+        "CRITICAL" => 0,
+        "HIGH" => 1,
+        "MEDIUM" => 2,
+        "LOW" => 3,
+        _ => 4,
+    };
+    let mut findings: Vec<&Value> = data["findings"]
+        .as_array()
+        .map(|a| a.iter().collect())
+        .unwrap_or_default();
+    findings.sort_by_key(|f| sev_rank(f["severity"].as_str().unwrap_or("INFO")));
+    let mut findings_html = String::new();
+    for f in &findings {
+        let sev = f["severity"].as_str().unwrap_or("INFO");
+        let port = f["port"]
+            .as_u64()
+            .map(|p| format!(":{p}"))
+            .unwrap_or_default();
+        findings_html.push_str(&format!(
+            r#"<div class="finding-card"><div class="finding-header">
+<span class="severity-tag {sev_class}">{sev}</span>
+<span class="finding-title">{title}</span></div>
+<div class="finding-body"><div class="finding-meta">Target: {host}{port}</div>
+<p>{description}</p>
+<div class="remediation-callout"><div class="callout-title">Remediation</div>
+<div class="callout-text">{remediation}</div></div></div></div>"#,
+            sev_class = sev.to_lowercase(),
+            sev = html_escape(sev),
+            title = s(&f["title"]),
+            host = s(&f["host_ip"]),
+            description = s(&f["description"]),
+            remediation = s(&f["remediation"])
+        ));
+    }
+    if findings_html.is_empty() {
+        findings_html = "<p>No findings recorded. (Checks that could not run are listed under Scan limitations.)</p>".into();
+    }
+
+    // Online CVE findings.
+    let mut cve_html = String::new();
+    for h in &hosts {
+        if let Some(cves) = h["online_cves"].as_array() {
+            for c in cves {
+                cve_html.push_str(&format!(
+                    "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                    s(&h["ip"]),
+                    s(&c["cve_id"]),
+                    c["cvss"]
+                        .as_f64()
+                        .map(|n| format!("{n:.1}"))
+                        .unwrap_or_default(),
+                    if c["kev"].as_i64().unwrap_or(0) != 0 {
+                        "Yes"
+                    } else {
+                        "No"
+                    },
+                    s(&c["summary"])
+                ));
+            }
+        }
+    }
+    let cve_section = if cve_html.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<section class="vulnerability-details"><h2 class="section-title">Online CVE Findings (CIRCL)</h2>
+<table class="traffic-table"><thead><tr><th>Host</th><th>CVE</th><th>CVSS</th><th>KEV</th><th>Summary</th></tr></thead>
+<tbody>{cve_html}</tbody></table></section>"#
+        )
+    };
+
     let notes: Vec<String> = data["notes"]
         .as_array()
         .map(|a| {
@@ -91,26 +277,6 @@ pub fn render_html(data: &Value, version: &str) -> String {
                 .collect()
         })
         .unwrap_or_default();
-    let mut findings_html = String::new();
-    if let Some(arr) = data["findings"].as_array() {
-        for f in arr {
-            findings_html.push_str(&format!(
-                "<tr><td>{}</td><td>{}</td><td>{}:{}</td><td>{}</td><td>{}</td></tr>",
-                e(&f["severity"]),
-                s(&f["title"]),
-                e(&f["host_ip"]),
-                f["port"]
-                    .as_u64()
-                    .map(|p| p.to_string())
-                    .unwrap_or_default(),
-                s(&f["description"]),
-                s(&f["remediation"])
-            ));
-        }
-    }
-    if findings_html.is_empty() {
-        findings_html = "<tr><td colspan=\"5\">No findings recorded. (Checks that could not run are listed under Scan Limitations.)</td></tr>".into();
-    }
     let notes_html = if notes.is_empty() {
         "<li>None recorded.</li>".to_string()
     } else {
@@ -118,32 +284,86 @@ pub fn render_html(data: &Value, version: &str) -> String {
             .iter()
             .map(|n| format!("<li>{n}</li>"))
             .collect::<Vec<_>>()
-            .join("\n")
+            .join(
+                "
+",
+            )
     };
-    let counts_html: Vec<String> = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
+    let sev_kpis: Vec<String> = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
         .iter()
-        .map(|sev| format!("<li>{sev}: {}</li>", counts.get(*sev).copied().unwrap_or(0)))
+        .map(|sev| {
+            format!(
+                r#"<div class="kpi-item"><div class="kpi-value">{}</div><div class="kpi-label">{sev}</div></div>"#,
+                counts.get(*sev).copied().unwrap_or(0)
+            )
+        })
         .collect();
+
     format!(
         r#"<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SecAppliance Report — {target}</title>
-<style>body{{font-family:system-ui,sans-serif;margin:2em}}table{{border-collapse:collapse}}td,th{{border:1px solid #999;padding:.3em .6em}}</style>
+<style>{REPORT_CSS}</style>
 </head><body>
-<h1>SecAppliance {version_xml} — Security Assessment Report</h1>
-<p><strong>Target:</strong> {target} &nbsp; <strong>Status:</strong> {status} &nbsp;
-<strong>Operator:</strong> {operator} &nbsp; <strong>Findings:</strong> {total}</p>
-<h2>Severity Summary</h2><ul>{counts}</ul>
-<h2>Findings</h2>
-<table><thead><tr><th>Severity</th><th>Title</th><th>Target</th><th>Description</th><th>Remediation</th></tr></thead>
-<tbody>{findings}</tbody></table>
-<h2>Scan Limitations</h2><ul>{notes}</ul>
-<p>Generated by SecAppliance {version_xml}. Failed or skipped checks are listed above and never imply a passing result.</p>
-</body></html>"#,
-        version_xml = html_escape(version),
-        counts = counts_html.join("\n"),
-        findings = findings_html,
-        notes = notes_html
+<div class="report">
+<header class="report-header"><div class="header-content">
+<div class="logo"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
+<div class="header-text"><h1 class="report-title">Security Assessment Report</h1>
+<div class="header-meta">
+<div class="meta-item"><span class="meta-label">Target:</span> <span class="meta-value">{target}</span></div>
+<div class="meta-item"><span class="meta-label">Date:</span> <span class="meta-value">{date}</span></div>
+<div class="meta-item"><span class="meta-label">Scan ID:</span> <span class="meta-value">{scan_id}</span></div>
+<div class="meta-item"><span class="meta-label">Status:</span> <span class="meta-value">{status}</span></div>
+<div class="meta-item"><span class="meta-label">Operator:</span> <span class="meta-value">{operator}</span></div>
+</div></div></div></header>
+
+<section class="ports-details"><h2 class="section-title">Scope</h2>
+<table class="traffic-table"><tbody>{scope_html}</tbody></table></section>
+
+<section class="executive-summary">
+<div class="risk-assessment"><div class="risk-badge-container">
+<div class="risk-badge {grade_class}">{grade}</div>
+<div><div class="risk-level">Risk Level</div>
+<div class="risk-gauge"><div class="gauge-track"><div class="gauge-fill" style="width: {index}%;"></div></div></div>
+<div class="gauge-label">Risk Index (heuristic): {index}/100</div></div></div>
+<p class="gauge-label">min(100, int(1.5 x weighted findings)), weights CRITICAL 15, HIGH 8, MEDIUM 4, LOW 1, INFO 0.5. A triage heuristic over the findings that ran, not a measured probability.</p>
+</div>
+<div><div class="kpi-strip">
+<div class="kpi-item"><div class="kpi-value">{alive}</div><div class="kpi-label">Hosts alive</div></div>
+<div class="kpi-item"><div class="kpi-value">{open_ports}</div><div class="kpi-label">Open ports</div></div>
+<div class="kpi-item"><div class="kpi-value">{total}</div><div class="kpi-label">Findings</div></div>
+<div class="kpi-item"><div class="kpi-value">{online_cves}</div><div class="kpi-label">Online CVEs</div></div>
+</div><div class="kpi-strip">{sev_kpis}</div></div>
+</section>
+
+<section class="ports-details"><h2 class="section-title">Open Ports &amp; Target Services</h2>
+<table class="traffic-table"><thead><tr><th>Host</th><th>Port</th><th>Service</th><th>Banner</th></tr></thead>
+<tbody>{ports_html}</tbody></table></section>
+
+<section class="vulnerability-details"><h2 class="section-title">Technical Findings</h2>
+<div class="findings-container">{findings_html}</div></section>
+
+{cve_section}
+
+<section class="scan-limitations"><h2 class="section-title">Scan limitations</h2>
+<ul>{notes_html}</ul>
+<p>Failed or skipped checks are listed above and never imply a passing result.</p></section>
+
+<footer><p>Generated by SecAppliance {version} · Authorized use only: scan only systems you own or have explicit written permission to test.</p></footer>
+</div></body></html>"#,
+        target = s(&data["target"]),
+        scan_id = data["id"]
+            .as_i64()
+            .map(|n| n.to_string())
+            .unwrap_or_default(),
+        status = s(&data["status"]),
+        operator = s(&data["operator"]),
+        sev_kpis = sev_kpis.join(
+            "
+"
+        ),
+        version = html_escape(version),
     )
 }
 
