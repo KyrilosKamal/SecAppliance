@@ -42,6 +42,7 @@ calls**.
 | Requirement | Details |
 |---|---|
 | Rust | 1.89+ (to build) — release binaries need no toolchain |
+| Linux prebuilt archive | glibc 2.35+ (built on Ubuntu 22.04) |
 | OpenSSH client | Only for credentialed SSH/Windows assessment; detected and version-checked (≥ 7.4) at startup. See [docs/SSH_DEPENDENCY.md](docs/SSH_DEPENDENCY.md) |
 | OpenSSL CLI | Optional; used for legacy TLS protocol/cipher probes (recorded *not testable* when absent) |
 | Windows targets | OpenSSH Server (in-box capability on Server 2019+ / Windows 10+) |

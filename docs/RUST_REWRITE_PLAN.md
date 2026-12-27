@@ -1,8 +1,9 @@
 # Rust Rewrite Plan — SecAppliance v4.0.0 (Rust Edition)
 
-The Python implementation (v3.4.2) is preserved in place. The Rust rewrite
-lives in a Cargo workspace under `crates/` (branch `rust-rewrite`) and is
-not released until the acceptance criteria in `FEATURE_PARITY.md` pass.
+The Python implementation (v3.4.2) remains on `main` and in Git history for
+archival reference; the `rust-rewrite` branch contains the Rust-only
+application. The Rust workspace lives under `crates/` and is not released
+until the acceptance criteria in `RELEASE_READINESS.md` pass.
 
 ## Phases
 
@@ -15,7 +16,7 @@ not released until the acceptance criteria in `FEATURE_PARITY.md` pass.
 | 5 | Vulnerability intelligence: offline signatures + banner CVE DB, optional CIRCL/KEV/EPSS | Complete |
 | 6 | Remote assessment: Linux SSH, Windows OpenSSH + PowerShell (no WinRM) | Complete (unit-tested with fakes; live Windows validation still required — see MIGRATION_NOTES) |
 | 7 | Storage (SQLite, schema-compatible) + HTML/JSON/SARIF reporting | Complete |
-| 8 | Hardening: cargo fmt/clippy/test, security regression tests | `cargo test --workspace` green; rustfmt/clippy components unavailable in the build environment (no rustup) — run them in CI before release; live-platform matrix pending |
+| 8 | Hardening: cargo fmt/clippy/test, security regression tests | Format, Clippy, dependency audit, Docker, and Linux/macOS tests pass in CI; Windows CI exposed an assertion mismatch now corrected in the follow-up; live Windows matrix remains pending |
 
 ## Acceptance criteria
 

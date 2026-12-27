@@ -10,8 +10,8 @@ supported-platform claims are formally narrowed and documented.
 |---|---|---|
 | Rust formatting | `cargo fmt --all -- --check` passes | Previously reported clean; must be confirmed by GitHub Actions for this commit |
 | Clippy | Workspace has no denied warnings | Previously reported clean; must be confirmed by GitHub Actions for this commit |
-| Workspace tests | All non-ignored tests pass on Ubuntu, Windows, macOS | Previously reported 36 passed, 0 failed, 4 ignored; current CI run required |
-| Dependency audit | No unresolved unacceptable advisories | Previously reported 0 vulnerabilities and one accepted unmaintained-dependency warning; rerun `cargo audit` |
+| Workspace tests | All non-ignored tests pass on Ubuntu, Windows, macOS | 39 passed, 0 failed, 4 ignored on Ubuntu and macOS at `8ebe108`; Windows exposed a test assertion mismatch, corrected in the follow-up commit; rerun required |
+| Dependency audit | No unresolved unacceptable advisories | CI found 0 vulnerabilities; one accepted warning remains: `chrono 0.4.46` is marked unmaintained (RUSTSEC-2026-0543; no fixed upgrade available) |
 | Windows Server 2019/2022 | Real target validation | **OPEN — release blocker** |
 | Windows 10/11 | Real target validation | **OPEN — release blocker** |
 | SSH transport | Strict host-key checking, secure credential handling, timeouts, output caps | Unix password and key-passphrase askpass hardened in this pass; non-Unix askpass authentication now fails closed and requires SSH agent for encrypted keys; live transport tests still required |

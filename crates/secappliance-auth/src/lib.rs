@@ -758,7 +758,9 @@ mod tests {
         let runner = SystemSshRunner::new(cfg, 1);
         let err = runner.run("127.0.0.1", "whoami").await.unwrap_err();
         assert_eq!(err.kind, SshErrorKind::AuthFailure);
-        assert!(err.detail.contains("key authentication"));
+        assert!(err.detail.contains("SSH key"));
+        assert!(err.detail.contains("ssh-agent"));
+        assert!(!err.detail.contains("must-not-enter-environment"));
     }
     #[test]
     fn strict_hostkey_argv_and_no_secrets() {
