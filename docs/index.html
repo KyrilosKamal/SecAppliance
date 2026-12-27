@@ -6,8 +6,8 @@
 <title>SecAppliance — Privacy-First Network Security Scanner</title>
 <meta name="description" content="SecAppliance is an open-source asynchronous network security scanner for authorized vulnerability assessment. Privacy-first: zero external calls by default, online CVE/KEV/EPSS enrichment only with --online. HTML, JSON and SARIF reports.">
 <meta property="og:type" content="website">
-<meta property="og:title" content="SecAppliance v3.4.2 — Privacy-First Network Security Scanner">
-<meta property="og:description" content="Open-source network scanner for authorized vulnerability assessment. Zero external calls by default; HTML/JSON/SARIF reports; 1115 tests; Linux, Windows and macOS CI.">
+<meta property="og:title" content="SecAppliance v4.0.0 — Privacy-First Network Security Scanner">
+<meta property="og:description" content="Open-source network scanner for authorized vulnerability assessment. Zero external calls by default; HTML/JSON/SARIF reports; 40 tests; Linux, Windows and macOS CI.">
 <meta property="og:url" content="https://kyriloskamal.github.io/SecAppliance/">
 <meta property="og:image" content="https://kyriloskamal.github.io/SecAppliance/report-screenshot.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -164,7 +164,7 @@ footer{border-top:1px solid var(--border);padding:40px 0 48px;color:var(--muted)
         <li><strong>v4.0.0</strong> Rust edition</li>
         <li>MIT license</li>
         <li>Native Rust binary</li>
-        <li><strong>1115</strong> tests</li>
+        <li><strong>40</strong> tests</li>
         <li>Linux · Windows · macOS CI</li>
       </ul>
       <div class="cta">
@@ -267,7 +267,7 @@ footer{border-top:1px solid var(--border);padding:40px 0 48px;color:var(--muted)
 <section>
   <div class="wrap">
     <div class="stats">
-      <div class="stat"><span class="n">36+</span><span class="l">offline Rust tests</span></div>
+      <div class="stat"><span class="n">40</span><span class="l">offline Rust tests</span></div>
       <div class="stat"><span class="n">3 OS</span><span class="l">Linux · Windows · macOS CI</span></div>
       <div class="stat"><span class="n">0</span><span class="l">external calls by default</span></div>
       <div class="stat"><span class="n">MIT</span><span class="l">open-source license</span></div>
@@ -304,17 +304,17 @@ rustc --version</code></pre>
           <div class="option">
             <h4>Option A — cargo install from source <span class="rec">(recommended)</span></h4>
             <div class="codeblock">
-              <button class="copy" type="button" data-copy="cargo install --git https://github.com/KyrilosKamal/SecAppliance.git --branch rust-rewrite --path crates/secappliance-cli">Copy</button>
-              <pre><code>cargo install --git https://github.com/KyrilosKamal/SecAppliance.git --branch rust-rewrite --path crates/secappliance-cli</code></pre>
+              <button class="copy" type="button" data-copy="cargo install --git https://github.com/KyrilosKamal/SecAppliance.git --locked --path crates/secappliance-cli">Copy</button>
+              <pre><code>cargo install --git https://github.com/KyrilosKamal/SecAppliance.git --locked --path crates/secappliance-cli</code></pre>
             </div>
           </div>
           <div class="option">
             <h4>Option B — clone and build</h4>
             <div class="codeblock">
-              <button class="copy" type="button" data-copy="git clone https://github.com/KyrilosKamal/SecAppliance.git&#10;cd SecAppliance&#10;cargo build --release --workspace">Copy</button>
+              <button class="copy" type="button" data-copy="git clone https://github.com/KyrilosKamal/SecAppliance.git&#10;cd SecAppliance&#10;cargo build --release --workspace --locked">Copy</button>
               <pre><code>git clone https://github.com/KyrilosKamal/SecAppliance.git
 cd SecAppliance
-cargo build --release --workspace
+cargo build --release --workspace --locked
 ./target/release/secappliance --version</code></pre>
             </div>
           </div>
@@ -351,16 +351,16 @@ secappliance --help      <span class="c"># all options</span></code></pre>
       <h2>Quick start</h2>
       <p class="sub">Point it at systems you own or are authorized to test.</p>
       <div class="codeblock">
-        <button class="copy" type="button" data-copy="secappliance -t 192.168.1.0/24 --operator &quot;Your Name&quot; --i-have-authorization">Copy</button>
+        <button class="copy" type="button" data-copy="secappliance scan -t 192.168.1.0/24 --operator &quot;Your Name&quot; --i-have-authorization">Copy</button>
         <pre><code><span class="c"># Default: fully offline, zero external calls</span>
-secappliance -t 192.168.1.0/24 \
+secappliance scan -t 192.168.1.0/24 \
   --operator "Your Name" --i-have-authorization
 
 <span class="c"># Opt in to CIRCL + KEV/EPSS enrichment</span>
-secappliance -t 192.168.1.10 --online
+secappliance scan -t 192.168.1.10 --online
 
 <span class="c"># All report formats, fail CI on high findings</span>
-secappliance -t 192.168.1.10 \
+secappliance scan -t 192.168.1.10 \
   --format all --fail-on high</code></pre>
       </div>
       <p class="sub">Every report records its scope, operator, CVE mode, and
@@ -412,11 +412,11 @@ secappliance -t 192.168.1.10 \
 
 <footer>
   <div class="wrap foot">
-    <span>SecAppliance v3.4.2 · MIT License</span>
+    <span>SecAppliance v4.0.0 · MIT License</span>
     <span>Built by <a href="https://kyriloskamal.github.io/KyrilosKamal/">Kyrillos Kamal</a></span>
     <span class="spacer"></span>
     <a href="https://github.com/KyrilosKamal/SecAppliance">GitHub</a>
-    <a href="https://github.com/KyrilosKamal/SecAppliance/releases">Release v3.4.2</a>
+    <a href="https://github.com/KyrilosKamal/SecAppliance/releases">Release v4.0.0</a>
     <a href="sample-report.html">Sample report</a>
   </div>
 </footer>
