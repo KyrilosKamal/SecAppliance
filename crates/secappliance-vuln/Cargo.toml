@@ -1,0 +1,12 @@
+[package]
+name = "secappliance-vuln"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+[dependencies]
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+secappliance-core = { path = "../secappliance-core" }

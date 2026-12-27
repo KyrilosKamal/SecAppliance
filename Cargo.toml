@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/secappliance-core",
+    "crates/secappliance-network",
+    "crates/secappliance-scanner",
+    "crates/secappliance-web",
+    "crates/secappliance-tls",
+    "crates/secappliance-vuln",
+    "crates/secappliance-auth",
+    "crates/secappliance-windows",
+    "crates/secappliance-storage",
+    "crates/secappliance-report",
+    "crates/secappliance-cli",
+]
+
+[workspace.package]
+version = "4.0.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.85"
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+clap = { version = "4", features = ["derive"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+url = "2"
+
+[profile.release]
+lto = "thin"
