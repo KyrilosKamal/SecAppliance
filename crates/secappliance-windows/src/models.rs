@@ -17,14 +17,21 @@ pub enum CollectionStatus {
 }
 
 impl CollectionStatus {
-    pub fn ok(&self) -> bool { matches!(self, Self::Success | Self::SuccessEmpty) }
+    pub fn ok(&self) -> bool {
+        matches!(self, Self::Success | Self::SuccessEmpty)
+    }
     pub fn as_str(&self) -> &'static str {
         match self {
-            Self::Success => "success", Self::SuccessEmpty => "success_empty",
-            Self::PermissionRestricted => "permission_restricted", Self::Failed => "failed",
-            Self::Unsupported => "unsupported", Self::Timeout => "timeout",
-            Self::AuthFailure => "auth_failure", Self::HostKeyFailure => "host_key_failure",
-            Self::ParseError => "parse_error", Self::OversizedOutput => "oversized_output",
+            Self::Success => "success",
+            Self::SuccessEmpty => "success_empty",
+            Self::PermissionRestricted => "permission_restricted",
+            Self::Failed => "failed",
+            Self::Unsupported => "unsupported",
+            Self::Timeout => "timeout",
+            Self::AuthFailure => "auth_failure",
+            Self::HostKeyFailure => "host_key_failure",
+            Self::ParseError => "parse_error",
+            Self::OversizedOutput => "oversized_output",
         }
     }
 }
@@ -42,12 +49,24 @@ pub struct ModuleResult {
 impl ModuleResult {
     pub fn ok(module: &str, data: Value) -> Self {
         let empty = data.is_null() || data.as_array().map(|a| a.is_empty()).unwrap_or(false);
-        Self { module: module.into(),
-               status: if empty { CollectionStatus::SuccessEmpty } else { CollectionStatus::Success },
-               data: Some(data), detail: String::new() }
+        Self {
+            module: module.into(),
+            status: if empty {
+                CollectionStatus::SuccessEmpty
+            } else {
+                CollectionStatus::Success
+            },
+            data: Some(data),
+            detail: String::new(),
+        }
     }
     pub fn failed(module: &str, status: CollectionStatus, detail: impl Into<String>) -> Self {
-        Self { module: module.into(), status, data: None, detail: detail.into() }
+        Self {
+            module: module.into(),
+            status,
+            data: None,
+            detail: detail.into(),
+        }
     }
 }
 
@@ -67,7 +86,11 @@ impl AssessmentResult {
     }
     pub fn status_summary(&self) -> Value {
         let names = |pred: &dyn Fn(&CollectionStatus) -> bool| -> Vec<String> {
-            self.modules.iter().filter(|m| pred(&m.status)).map(|m| m.module.clone()).collect()
+            self.modules
+                .iter()
+                .filter(|m| pred(&m.status))
+                .map(|m| m.module.clone())
+                .collect()
         };
         serde_json::json!({
             "collected": names(&|s| s.ok()),
@@ -97,11 +120,19 @@ pub fn parse_collect(value: &str) -> Result<Vec<String>, WindowsError> {
     let mut out = Vec::new();
     for part in value.split(',') {
         let p = part.trim().to_ascii_lowercase();
-        if p.is_empty() { continue; }
-        if !ALL_MODULES.contains(&p.as_str()) { return Err(WindowsError::InvalidModule(p)); }
-        if !out.contains(&p) { out.push(p); }
+        if p.is_empty() {
+            continue;
+        }
+        if !ALL_MODULES.contains(&p.as_str()) {
+            return Err(WindowsError::InvalidModule(p));
+        }
+        if !out.contains(&p) {
+            out.push(p);
+        }
     }
-    if out.is_empty() { return Err(WindowsError::InvalidModule(value.into())); }
+    if out.is_empty() {
+        return Err(WindowsError::InvalidModule(value.into()));
+    }
     Ok(out)
 }
 
@@ -110,15 +141,28 @@ mod tests {
     use super::*;
     #[test]
     fn collect_parsing_and_completeness() {
-        assert_eq!(parse_collect("inventory,network").unwrap(), vec!["inventory", "network"]);
+        assert_eq!(
+            parse_collect("inventory,network").unwrap(),
+            vec!["inventory", "network"]
+        );
         assert!(parse_collect("bogus").is_err());
-        let mut r = AssessmentResult { host: "h".into(), hostname: None,
+        let mut r = AssessmentResult {
+            host: "h".into(),
+            hostname: None,
             powershell_executable: None,
             modules: vec![ModuleResult::ok("inventory", serde_json::json!({"a":1}))],
-            findings: vec![] };
+            findings: vec![],
+        };
         assert!(r.complete());
-        r.modules.push(ModuleResult::failed("events", CollectionStatus::PermissionRestricted, "denied"));
+        r.modules.push(ModuleResult::failed(
+            "events",
+            CollectionStatus::PermissionRestricted,
+            "denied",
+        ));
         assert!(!r.complete());
-        assert_eq!(r.status_summary()["permission_restricted"], serde_json::json!(["events"]));
+        assert_eq!(
+            r.status_summary()["permission_restricted"],
+            serde_json::json!(["events"])
+        );
     }
 }

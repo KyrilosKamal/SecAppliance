@@ -1,8 +1,8 @@
 //! Windows security assessment. A setting becomes a Finding ONLY via the
 //! explicit evidence rules in `assess_security` — raw collected values are
 //! data, not verdicts.
-use crate::powershell::PowerShellExecutor;
 use crate::models::ModuleResult;
+use crate::powershell::PowerShellExecutor;
 use secappliance_core::{Finding, Severity};
 use serde_json::{json, Value};
 
@@ -37,7 +37,9 @@ fn as_bool(v: &Value) -> Option<bool> {
 }
 
 fn sec_at<'a>(data: &'a Value, name: &str) -> Option<&'a Value> {
-    data.get("data").and_then(|d| d.get(name)).or_else(|| data.get(name))
+    data.get("data")
+        .and_then(|d| d.get(name))
+        .or_else(|| data.get(name))
 }
 
 /// Evidence-based rules. Missing/errored sections produce no finding.
@@ -54,47 +56,78 @@ pub fn assess_security(data: &Value, host: &str) -> Vec<Finding> {
     };
     if let Some(d) = sec_at(data, "defender") {
         if as_bool(d.get("RealTimeProtectionEnabled").unwrap_or(&Value::Null)) == Some(false) {
-            mk("defender_realtime_off", "Windows Defender Real-Time Protection Disabled",
-               Severity::High, json!({"defender": d}),
-               "Enable real-time protection in Windows Security / Group Policy.");
+            mk(
+                "defender_realtime_off",
+                "Windows Defender Real-Time Protection Disabled",
+                Severity::High,
+                json!({"defender": d}),
+                "Enable real-time protection in Windows Security / Group Policy.",
+            );
         } else if as_bool(d.get("AntivirusEnabled").unwrap_or(&Value::Null)) == Some(false) {
-            mk("defender_antivirus_off", "Windows Defender Antivirus Disabled",
-               Severity::High, json!({"defender": d}),
-               "Enable Microsoft Defender Antivirus.");
+            mk(
+                "defender_antivirus_off",
+                "Windows Defender Antivirus Disabled",
+                Severity::High,
+                json!({"defender": d}),
+                "Enable Microsoft Defender Antivirus.",
+            );
         }
     }
     if let Some(profiles) = sec_at(data, "firewall_profiles").and_then(|v| v.as_array()) {
         for p in profiles {
             if as_bool(p.get("Enabled").unwrap_or(&Value::Null)) == Some(false) {
-                mk("firewall_profile_disabled", "Windows Firewall Profile Disabled",
-                   Severity::Medium, json!({"profile": p}),
-                   "Enable the firewall profile (Domain/Private/Public) in policy.");
+                mk(
+                    "firewall_profile_disabled",
+                    "Windows Firewall Profile Disabled",
+                    Severity::Medium,
+                    json!({"profile": p}),
+                    "Enable the firewall profile (Domain/Private/Public) in policy.",
+                );
             }
         }
     }
     if let Some(uac) = sec_at(data, "uac") {
         if as_bool(uac.get("EnableLUA").unwrap_or(&Value::Null)) == Some(false) {
-            mk("uac_disabled", "UAC Disabled (EnableLUA=0)", Severity::Medium,
-               json!({"uac": uac}), "Re-enable UAC (EnableLUA=1) via Group Policy.");
+            mk(
+                "uac_disabled",
+                "UAC Disabled (EnableLUA=0)",
+                Severity::Medium,
+                json!({"uac": uac}),
+                "Re-enable UAC (EnableLUA=1) via Group Policy.",
+            );
         }
     }
     if let Some(rdp) = sec_at(data, "rdp") {
         let enabled = as_bool(rdp.get("fDenyTSConnections").unwrap_or(&Value::Null)) == Some(false);
-        if enabled && as_bool(rdp.get("UserAuthentication").unwrap_or(&Value::Null)) == Some(false) {
-            mk("rdp_nla_disabled", "RDP Enabled Without Network Level Authentication",
-               Severity::Medium, json!({"rdp": rdp}),
-               "Require NLA for RDP (UserAuthentication=1) and restrict RDP by firewall.");
+        if enabled && as_bool(rdp.get("UserAuthentication").unwrap_or(&Value::Null)) == Some(false)
+        {
+            mk(
+                "rdp_nla_disabled",
+                "RDP Enabled Without Network Level Authentication",
+                Severity::Medium,
+                json!({"rdp": rdp}),
+                "Require NLA for RDP (UserAuthentication=1) and restrict RDP by firewall.",
+            );
         }
     }
     if let Some(smb) = sec_at(data, "smb_server") {
         if as_bool(smb.get("EnableSMB1Protocol").unwrap_or(&Value::Null)) == Some(true) {
-            mk("smb1_enabled", "SMBv1 Protocol Enabled", Severity::High,
-               json!({"smb_server": smb}), "Disable SMBv1 (EnableSMB1Protocol=false).");
+            mk(
+                "smb1_enabled",
+                "SMBv1 Protocol Enabled",
+                Severity::High,
+                json!({"smb_server": smb}),
+                "Disable SMBv1 (EnableSMB1Protocol=false).",
+            );
         }
         if as_bool(smb.get("RejectUnencryptedAccess").unwrap_or(&Value::Null)) == Some(false) {
-            mk("smb_unencrypted_not_rejected", "SMB Server Does Not Reject Unencrypted Access",
-               Severity::Low, json!({"smb_server": smb}),
-               "Set RejectUnencryptedAccess=true once clients support SMB signing/encryption.");
+            mk(
+                "smb_unencrypted_not_rejected",
+                "SMB Server Does Not Reject Unencrypted Access",
+                Severity::Low,
+                json!({"smb_server": smb}),
+                "Set RejectUnencryptedAccess=true once clients support SMB signing/encryption.",
+            );
         }
     }
     if let Some(sch) = sec_at(data, "schannel") {
@@ -102,9 +135,13 @@ pub fn assess_security(data: &Value, host: &str) -> Vec<Finding> {
             for proto in ["SSL 2.0", "SSL 3.0", "TLS 1.0", "TLS 1.1"] {
                 if let Some(v) = obj.get(proto) {
                     if as_bool(v) == Some(true) {
-                        mk("tls_legacy_enabled", &format!("Legacy TLS Protocol Explicitly Enabled: {proto}"),
-                           Severity::Medium, json!({"protocol": proto, "enabled": v}),
-                           "Disable legacy protocols in SCHANNEL; require TLS 1.2+.");
+                        mk(
+                            "tls_legacy_enabled",
+                            &format!("Legacy TLS Protocol Explicitly Enabled: {proto}"),
+                            Severity::Medium,
+                            json!({"protocol": proto, "enabled": v}),
+                            "Disable legacy protocols in SCHANNEL; require TLS 1.2+.",
+                        );
                     }
                 }
             }
@@ -124,7 +161,11 @@ mod tests {
     fn rules_require_evidence() {
         // No data -> no findings (never guess).
         assert!(assess_security(&json!({}), "h").is_empty());
-        assert!(assess_security(&json!({"data":{"defender":{"RealTimeProtectionEnabled":true}}}), "h").is_empty());
+        assert!(assess_security(
+            &json!({"data":{"defender":{"RealTimeProtectionEnabled":true}}}),
+            "h"
+        )
+        .is_empty());
         let bad = json!({"data":{
             "defender":{"RealTimeProtectionEnabled":false},
             "uac":{"EnableLUA":0},
@@ -137,9 +178,13 @@ mod tests {
         assert!(titles.iter().any(|t| t.contains("Real-Time")), "{titles:?}");
         assert!(titles.iter().any(|t| t.contains("UAC")));
         assert!(titles.iter().any(|t| t.contains("SMBv1")));
-        assert!(titles.iter().any(|t| t.contains("SMB Server Does Not Reject")));
+        assert!(titles
+            .iter()
+            .any(|t| t.contains("SMB Server Does Not Reject")));
         assert!(titles.iter().any(|t| t.contains("Legacy TLS")));
-        assert!(titles.iter().any(|t| t.contains("Network Level Authentication")));
+        assert!(titles
+            .iter()
+            .any(|t| t.contains("Network Level Authentication")));
         assert!(titles.iter().any(|t| t.contains("Firewall Profile")));
         assert_eq!(f.len(), 7); // defender, uac, smb1, smb-reject, tls, rdp-nla, firewall
         assert!(f.iter().all(|x| x.host_ip.as_deref() == Some("10.0.0.9")));

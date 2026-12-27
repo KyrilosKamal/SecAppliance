@@ -1,6 +1,6 @@
 //! System discovery + inventory-adjacent OS facts (read-only CIM queries).
-use crate::powershell::PowerShellExecutor;
 use crate::models::ModuleResult;
+use crate::powershell::PowerShellExecutor;
 
 pub const DISCOVERY_SCRIPT: &str = r#"
 $os = Get-CimInstance Win32_OperatingSystem

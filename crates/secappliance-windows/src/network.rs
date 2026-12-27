@@ -1,7 +1,7 @@
 //! Network assessment: interfaces, IPs, DNS, gateways, listening ports,
 //! firewall profiles, active connections (capped), service correlation.
-use crate::powershell::PowerShellExecutor;
 use crate::models::ModuleResult;
+use crate::powershell::PowerShellExecutor;
 use serde_json::{json, Value};
 
 pub const NETWORK_SCRIPT: &str = r#"
@@ -24,21 +24,33 @@ Section 'processes' { @(Get-Process | Select-Object Id, Name) }
 pub fn correlate_services(data: &Value) -> Vec<Value> {
     let inner = data.get("data").unwrap_or(data);
     let proc_name = |pid: &Value| -> Option<String> {
-        inner.get("processes").and_then(|p| p.as_array()).and_then(|arr| {
-            arr.iter().find(|e| e.get("Id") == Some(pid)).and_then(|e| e.get("Name")).and_then(|n| n.as_str())
-        }).map(str::to_string)
+        inner
+            .get("processes")
+            .and_then(|p| p.as_array())
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|e| e.get("Id") == Some(pid))
+                    .and_then(|e| e.get("Name"))
+                    .and_then(|n| n.as_str())
+            })
+            .map(str::to_string)
     };
-    let Some(listening) = inner.get("listening_tcp").and_then(|v| v.as_array()) else { return vec![] };
-    listening.iter().filter_map(|e| {
-        let port = e.get("LocalPort")?.as_u64()?;
-        let pid = e.get("OwningProcess").cloned().unwrap_or(Value::Null);
-        Some(json!({
-            "port": port, "protocol": "tcp",
-            "local_address": e.get("LocalAddress").and_then(|v| v.as_str()),
-            "pid": pid, "process": proc_name(&pid),
-            "source": "windows-ssh",
-        }))
-    }).collect()
+    let Some(listening) = inner.get("listening_tcp").and_then(|v| v.as_array()) else {
+        return vec![];
+    };
+    listening
+        .iter()
+        .filter_map(|e| {
+            let port = e.get("LocalPort")?.as_u64()?;
+            let pid = e.get("OwningProcess").cloned().unwrap_or(Value::Null);
+            Some(json!({
+                "port": port, "protocol": "tcp",
+                "local_address": e.get("LocalAddress").and_then(|v| v.as_str()),
+                "pid": pid, "process": proc_name(&pid),
+                "source": "windows-ssh",
+            }))
+        })
+        .collect()
 }
 
 pub async fn collect_network(ex: &PowerShellExecutor) -> ModuleResult {

@@ -1,9 +1,9 @@
 //! SSH connection management for Windows hosts: strict known_hosts
 //! verification (enforced by secappliance-auth), bounded concurrency
 //! via the runner semaphore, configurable port/timeouts.
-use secappliance_auth::{SshConfig, SystemSshRunner, SshErrorKind};
-use std::sync::Arc;
 use crate::models::CollectionStatus;
+use secappliance_auth::{SshConfig, SshErrorKind, SystemSshRunner};
+use std::sync::Arc;
 
 pub type WindowsSshRunner = SystemSshRunner;
 

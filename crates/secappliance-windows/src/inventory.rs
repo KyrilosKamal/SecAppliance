@@ -1,8 +1,8 @@
 //! Inventory: hotfixes, software, services, startup apps, users, admins,
 //! logged-on users. Per-section try/catch so partial permission failures
 //! are preserved as `errors` instead of losing the whole module.
-use crate::powershell::PowerShellExecutor;
 use crate::models::ModuleResult;
+use crate::powershell::PowerShellExecutor;
 
 pub const INVENTORY_SCRIPT: &str = r#"
 $r = @{}; $e = @{}
