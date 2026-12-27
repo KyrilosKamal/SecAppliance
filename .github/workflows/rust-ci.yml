@@ -34,8 +34,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: rust-ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Separate groups per event so a manual dispatch never cancels a push run
+  # (cancelled checks on main look like failures to visitors). Only pull
+  # requests cancel superseded runs; pushes, tags and dispatches queue.
+  group: rust-ci-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
