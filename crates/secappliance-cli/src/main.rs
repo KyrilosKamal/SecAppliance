@@ -1007,6 +1007,11 @@ fn join_arr(v: &serde_json::Value, key: &str) -> String {
 fn find_config(name: &str) -> String {
     // Walk up from cwd / exe dir looking for config/<name> (dev layout + installed).
     let mut candidates: Vec<PathBuf> = vec![PathBuf::from("config").join(name)];
+    if let Ok(dir) = std::env::var("SECAPPLIANCE_CONFIG_DIR") {
+        if !dir.is_empty() {
+            candidates.push(PathBuf::from(dir).join(name));
+        }
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join("config").join(name));
