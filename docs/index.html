@@ -6,7 +6,7 @@
 <title>SecAppliance — Privacy-First Network Security Scanner</title>
 <meta name="description" content="SecAppliance is an open-source asynchronous network security scanner for authorized vulnerability assessment. Privacy-first: zero external calls by default, online CVE/KEV/EPSS enrichment only with --online. HTML, JSON and SARIF reports.">
 <meta property="og:type" content="website">
-<meta property="og:title" content="SecAppliance v4.0.0 — Privacy-First Network Security Scanner">
+<meta property="og:title" content="SecAppliance v4.0.1 — Privacy-First Network Security Scanner">
 <meta property="og:description" content="Open-source network scanner for authorized vulnerability assessment. Zero external calls by default; HTML/JSON/SARIF reports; 40 tests; Linux, Windows and macOS CI.">
 <meta property="og:url" content="https://kyriloskamal.github.io/SecAppliance/">
 <meta property="og:image" content="https://kyriloskamal.github.io/SecAppliance/report-screenshot.png">
@@ -161,7 +161,7 @@ footer{border-top:1px solid var(--border);padding:40px 0 48px;color:var(--muted)
       configuration, maps services to known CVEs, and produces executive reports —
       for authorized vulnerability assessment in labs and production networks you own.</p>
       <ul class="badges">
-        <li><strong>v4.0.0</strong> Rust edition</li>
+        <li><strong>v4.0.1</strong> Rust edition</li>
         <li>MIT license</li>
         <li>Native Rust binary</li>
         <li><strong>40</strong> tests</li>
@@ -278,7 +278,7 @@ footer{border-top:1px solid var(--border);padding:40px 0 48px;color:var(--muted)
 <section id="install" class="alt">
   <div class="wrap">
     <h2>Install in three steps</h2>
-    <p class="sub">SecAppliance v4.0.0 is a <strong>native Rust binary</strong> — no
+    <p class="sub">SecAppliance v4.0.1 is a <strong>native Rust binary</strong> — no
     Python, no virtual environment, no pip. It runs on Linux, Windows, and macOS.
     The only external runtime dependency is the system OpenSSH client, used
     solely for credentialed SSH/Windows assessment (detected and version-checked
@@ -331,11 +331,11 @@ docker run --rm secappliance scan --help</code></pre>
 
       <li>
         <h3>Verify the installation</h3>
-        <p>The version command should print <code>secappliance 4.0.0</code>:</p>
+        <p>The version command should print <code>secappliance 4.0.1</code>:</p>
         <div class="codeblock">
           <button class="copy" type="button" data-copy="secappliance --version">Copy</button>
-          <pre><code>secappliance --version   <span class="c"># secappliance 4.0.0</span>
-secappliance --help      <span class="c"># all options</span></code></pre>
+          <pre><code>secappliance --version   <span class="c"># secappliance 4.0.1</span>
+secappliance scan --help <span class="c"># all scan options</span></code></pre>
         </div>
       </li>
 
@@ -412,11 +412,11 @@ secappliance scan -t 192.168.1.10 \
 
 <footer>
   <div class="wrap foot">
-    <span>SecAppliance v4.0.0 · MIT License</span>
+    <span>SecAppliance v4.0.1 · MIT License</span>
     <span>Built by <a href="https://kyriloskamal.github.io/KyrilosKamal/">Kyrillos Kamal</a></span>
     <span class="spacer"></span>
     <a href="https://github.com/KyrilosKamal/SecAppliance">GitHub</a>
-    <a href="https://github.com/KyrilosKamal/SecAppliance/releases">Release v4.0.0</a>
+    <a href="https://github.com/KyrilosKamal/SecAppliance/releases">Release v4.0.1</a>
     <a href="sample-report.html">Sample report</a>
   </div>
 </footer>
