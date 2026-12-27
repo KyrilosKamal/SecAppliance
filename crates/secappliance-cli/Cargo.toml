@@ -16,7 +16,7 @@ anyhow.workspace = true
 clap.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-toml = "0.8"
+toml = "1.2"
 rpassword = "7"
 secappliance-core = { path = "../secappliance-core" }
 secappliance-network = { path = "../secappliance-network" }
