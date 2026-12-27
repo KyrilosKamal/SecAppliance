@@ -11,7 +11,10 @@ fn serve_http_once() -> u16 {
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
         for stream in listener.incoming() {
-            let mut s = match stream { Ok(s) => s, Err(_) => continue };
+            let mut s = match stream {
+                Ok(s) => s,
+                Err(_) => continue,
+            };
             let mut buf = [0u8; 2048];
             let _ = s.read(&mut buf);
             let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nServer: SmokeTest/1.0\r\nContent-Length: 2\r\n\r\nok";
@@ -30,22 +33,46 @@ fn loopback_scan_produces_all_reports() {
     std::fs::create_dir_all(&dir).unwrap();
     let bin = env!("CARGO_BIN_EXE_secappliance");
     let out = Command::new(bin)
-        .args(["scan", "-t", "127.0.0.1", "-p", &port.to_string(),
-               "-w", &port.to_string(), "--format", "all",
-               "-o", dir.join("reports").to_str().unwrap(),
-               "--operator", "smoke-test"])
+        .args([
+            "scan",
+            "-t",
+            "127.0.0.1",
+            "-p",
+            &port.to_string(),
+            "-w",
+            &port.to_string(),
+            "--format",
+            "all",
+            "-o",
+            dir.join("reports").to_str().unwrap(),
+            "--operator",
+            "smoke-test",
+        ])
         .env("SECAPPLIANCE_DATA_DIR", dir.join("data"))
-        .output().unwrap();
-    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     for ext in ["html", "json", "sarif"] {
         let p = dir.join("reports").join(format!("secappliance-1.{ext}"));
         assert!(p.is_file(), "missing {ext} report");
     }
     let data: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(dir.join("reports/secappliance-1.json")).unwrap()).unwrap();
+        &std::fs::read_to_string(dir.join("reports/secappliance-1.json")).unwrap(),
+    )
+    .unwrap();
     assert_eq!(data["status"], "completed");
-    assert!(data["findings"].as_array().unwrap().iter()
-        .any(|f| f["title"].as_str().unwrap_or("").contains("Content-Security-Policy")));
+    assert!(data["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["title"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Content-Security-Policy")));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -54,14 +81,23 @@ fn windows_gates_fail_closed() {
     let bin = env!("CARGO_BIN_EXE_secappliance");
     // No explicit authorization -> Windows assessment refused.
     let out = Command::new(bin)
-        .args(["scan", "-t", "127.0.0.1", "--windows-assessment", "-u", "admin"])
-        .output().unwrap();
+        .args([
+            "scan",
+            "-t",
+            "127.0.0.1",
+            "--windows-assessment",
+            "-u",
+            "admin",
+        ])
+        .output()
+        .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("requires explicit authorization"));
     // WinRM is gone.
     let out = Command::new(bin)
         .args(["scan", "-t", "127.0.0.1", "-a", "winrm"])
-        .output().unwrap();
+        .output()
+        .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("WinRM removed"));
 }
