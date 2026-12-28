@@ -65,6 +65,12 @@ fn write(path: &Path, content: &str) -> Result<(), ReportError> {
         let mut f = opts
             .open(path)
             .map_err(|e| ReportError::Io(path.display().to_string(), e.to_string()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| ReportError::Io(path.display().to_string(), e.to_string()))?;
+        }
         f.write_all(content.as_bytes())
             .map_err(|e| ReportError::Io(path.display().to_string(), e.to_string()))?;
     }
@@ -322,12 +328,21 @@ pub fn render_html(data: &Value, version: &str) -> String {
 ",
             )
     };
-    let sev_kpis: Vec<String> = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
+    let unknown: usize = counts
+        .iter()
+        .filter(|(k, _)| !["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"].contains(&k.as_str()))
+        .map(|(_, n)| *n)
+        .sum();
+    let sev_kpis: Vec<String> = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO", "UNKNOWN"]
         .iter()
         .map(|sev| {
-            format!(
-                r#"<div class="kpi-item"><div class="kpi-value">{}</div><div class="kpi-label">{sev}</div></div>"#,
+            let n = if *sev == "UNKNOWN" {
+                unknown
+            } else {
                 counts.get(*sev).copied().unwrap_or(0)
+            };
+            format!(
+                r#"<div class="kpi-item"><div class="kpi-value">{n}</div><div class="kpi-label">{sev}</div></div>"#
             )
         })
         .collect();
