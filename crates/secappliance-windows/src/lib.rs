@@ -79,9 +79,9 @@ pub async fn assess_windows(
         }
         return Ok(result);
     }
-    if disc.status.ok() {
-        result.modules.push(disc);
-    }
+    // Discovery failure must stay visible: a failed module, never dropped
+    // (dropping it could make complete() true on a partial assessment).
+    result.modules.push(disc);
     for name in &opts.collect {
         let m = match name.as_str() {
             "inventory" => inventory::collect_inventory(&ex).await,
@@ -163,5 +163,70 @@ mod tests {
         );
         assert_eq!(r.findings.len(), 1); // defender realtime off
         assert!(r.complete());
+    }
+
+    struct AuthFail;
+    #[async_trait::async_trait]
+    impl SshRunner for AuthFail {
+        async fn run(&self, _h: &str, _c: &str) -> Result<CmdOutput, SshError> {
+            Err(SshError {
+                kind: secappliance_auth::SshErrorKind::AuthFailure,
+                detail: "Permission denied (publickey)".into(),
+            })
+        }
+    }
+
+    struct Malformed;
+    #[async_trait::async_trait]
+    impl SshRunner for Malformed {
+        async fn run(&self, _h: &str, cmd: &str) -> Result<CmdOutput, SshError> {
+            let out = if cmd.starts_with("where.exe") {
+                "C:\\PS\\pwsh.exe\r\n"
+            } else {
+                "not json at all {{{"
+            };
+            Ok(CmdOutput {
+                exit_code: 0,
+                stdout: out.into(),
+                stderr: String::new(),
+                truncated: false,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn auth_failure_is_never_a_clean_assessment() {
+        let r = assess_windows(
+            Arc::new(AuthFail),
+            "10.0.0.9",
+            true,
+            &AssessOptions::default(),
+        )
+        .await
+        .unwrap();
+        assert!(!r.complete(), "auth failure must not look complete");
+        assert!(r.findings.is_empty());
+        assert!(
+            r.modules.iter().all(|m| !m.status.ok()),
+            "every module must show failure: {:?}",
+            r.modules.iter().map(|m| &m.module).collect::<Vec<_>>()
+        );
+    }
+
+    #[tokio::test]
+    async fn malformed_powershell_output_is_never_complete() {
+        let r = assess_windows(
+            Arc::new(Malformed),
+            "10.0.0.9",
+            true,
+            &AssessOptions {
+                collect: vec!["security".into()],
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!r.complete());
+        assert!(r.modules.iter().any(|m| !m.status.ok()));
     }
 }
