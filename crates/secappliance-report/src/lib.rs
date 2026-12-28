@@ -39,7 +39,19 @@ pub fn gate_count_at_or_above(counts: &BTreeMap<String, usize>, threshold: Sever
 
 fn write(path: &Path, content: &str) -> Result<(), ReportError> {
     if let Some(p) = path.parent() {
-        let _ = std::fs::create_dir_all(p);
+        if !p.as_os_str().is_empty() {
+            std::fs::create_dir_all(p)
+                .map_err(|e| ReportError::Io(p.display().to_string(), e.to_string()))?;
+        }
+    }
+    if std::fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err(ReportError::Io(
+            path.display().to_string(),
+            "refusing to write report through a symlink".into(),
+        ));
     }
     {
         use std::io::Write;
