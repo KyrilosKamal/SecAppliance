@@ -939,10 +939,12 @@ async fn run_scan(
         let p = args
             .output_dir
             .join(format!("windows_assessment_{scan_id}.json"));
-        let _ = std::fs::write(
+        std::fs::write(
             &p,
-            serde_json::to_string_pretty(&windows_results).unwrap_or_default(),
-        );
+            serde_json::to_string_pretty(&windows_results)
+                .map_err(|e| anyhow::anyhow!("windows sidecar serialize: {e}"))?,
+        )
+        .map_err(|e| anyhow::anyhow!("windows sidecar write {}: {e}", p.display()))?;
         for r in &windows_results {
             if let Some(summary) = r.get("status_summary") {
                 println!("Windows assessment {}: collected={} permission_restricted={} unsupported={} failed={} complete={}",
@@ -969,7 +971,10 @@ async fn run_scan(
         println!("Scan partial: some checks failed; see Scan Limitations and coverage in the report. ({})", coverage.completeness());
     }
 
-    let data = storage.load_scan(scan_id)?;
+    let mut data = storage.load_scan(scan_id)?;
+    if !windows_results.is_empty() {
+        data["windows_assessments"] = serde_json::Value::Array(windows_results.clone());
+    }
     let formats_v: Vec<String> = formats_from(args);
     let paths = secappliance_report::generate_reports(
         &data,

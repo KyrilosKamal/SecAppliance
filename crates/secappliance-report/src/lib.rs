@@ -351,6 +351,40 @@ pub fn render_html(data: &Value, version: &str) -> String {
         })
         .collect();
 
+    let windows_section = {
+        let mut rows = String::new();
+        if let Some(list) = data["windows_assessments"].as_array() {
+            for w in list {
+                let mods = w["modules"]
+                    .as_array()
+                    .map(|ms| {
+                        ms.iter()
+                            .map(|m| {
+                                format!(
+                                    "{}: {}",
+                                    html_escape(m["module"].as_str().unwrap_or("")),
+                                    html_escape(m["status"].as_str().unwrap_or(""))
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default();
+                rows.push_str(&format!(
+                    "<p>Host {} — complete: {} — modules: {} — Windows findings: {}</p>",
+                    html_escape(w["host"].as_str().unwrap_or("")),
+                    w["complete"].as_bool().unwrap_or(false),
+                    mods,
+                    w["findings"].as_array().map(|f| f.len()).unwrap_or(0)
+                ));
+            }
+        }
+        if rows.is_empty() {
+            String::new()
+        } else {
+            format!("<section><h2 class=\"section-title\">Windows Assessment</h2>{rows}<p>Detailed evidence: windows_assessment JSON sidecar beside this report.</p></section>")
+        }
+    };
     format!(
         r#"<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
@@ -393,6 +427,7 @@ pub fn render_html(data: &Value, version: &str) -> String {
 <table class="traffic-table"><thead><tr><th>Host</th><th>Port</th><th>Service</th><th>Banner</th></tr></thead>
 <tbody>{ports_html}</tbody></table></section>
 
+{windows_section}
 <section class="vulnerability-details"><h2 class="section-title">Technical Findings</h2>
 <div class="findings-container">{findings_html}</div></section>
 
