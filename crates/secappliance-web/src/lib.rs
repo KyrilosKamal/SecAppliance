@@ -417,7 +417,18 @@ mod tests {
     #[tokio::test]
     async fn live_out_of_scope_excluded_loopback_scheme_rejected() {
         // Target server on 127.0.0.2 must never be contacted.
-        let (tport, thits, _) = serve("127.0.0.2", vec![("/", 200, None)]);
+        // macOS has no 127.0.0.2 loopback alias by default; there the
+        // rejection assertions still run against an unbound port.
+        let (tport, thits) = match std::net::TcpListener::bind(("127.0.0.2", 0)) {
+            Ok(l) => {
+                let port = l.local_addr().unwrap().port();
+                drop(l);
+                let (p, h, _) = serve("127.0.0.2", vec![("/", 200, None)]);
+                let _ = port;
+                (p, h)
+            }
+            Err(_) => (9, Arc::new(AtomicUsize::new(0))),
+        };
         for (loc, sc) in [
             // out of scope IP
             (

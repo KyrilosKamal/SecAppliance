@@ -100,17 +100,44 @@ impl Storage {
     pub fn open(path: &Path) -> Result<Self, StorageError> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
+                let parent_existed = parent.exists();
                 std::fs::create_dir_all(parent).map_err(|e| StorageError::Io(e.to_string()))?;
                 #[cfg(unix)]
-                {
+                if !parent_existed {
                     use std::os::unix::fs::PermissionsExt;
-                    let _ =
-                        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+                    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
+                        .map_err(|e| StorageError::Io(e.to_string()))?;
                 }
             }
         }
+        if std::fs::symlink_metadata(path)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            return Err(StorageError::Io(
+                "refusing to open database through a symlink".into(),
+            ));
+        }
         let existed = path.exists();
+        if !existed {
+            // Atomic create with restrictive mode before SQLite opens it.
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            opts.open(path)
+                .map_err(|e| StorageError::Io(e.to_string()))?;
+        }
         let conn = Connection::open(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| StorageError::Io(e.to_string()))?;
+        }
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let mut store = Self { conn };
@@ -133,7 +160,7 @@ impl Storage {
                 |r| r.get::<_, i64>(0),
             )
             .map(|n| n > 0)
-            .unwrap_or(false);
+            .map_err(StorageError::from)?;
         if !has {
             return Ok(0);
         }
@@ -153,13 +180,35 @@ impl Storage {
             return Ok(());
         }
         let dest = format!("{path}.bak-v{version}");
+        {
+            // Atomic create_new: no check-then-open race, no symlink follow.
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            opts.open(&dest).map_err(|e| {
+                StorageError::Io(format!("backup {dest}: {e}; refusing to overwrite"))
+            })?;
+        }
         let mut dest_conn = Connection::open(&dest)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| StorageError::Io(e.to_string()))?;
+        }
         let src = &self.conn;
         let backup = rusqlite::backup::Backup::new(src, &mut dest_conn)
             .map_err(|e| StorageError::Sqlite(e.to_string()))?;
-        backup
-            .run_to_completion(100, std::time::Duration::from_millis(10), None)
-            .map_err(|e| StorageError::Sqlite(e.to_string()))?;
+        if let Err(e) = backup.run_to_completion(100, std::time::Duration::from_millis(10), None) {
+            drop(backup);
+            drop(dest_conn);
+            let _ = std::fs::remove_file(&dest);
+            return Err(StorageError::Sqlite(e.to_string()));
+        }
         Ok(())
     }
 
@@ -174,7 +223,7 @@ impl Storage {
                 [],
                 |r| r.get(0),
             )
-            .unwrap_or(0);
+            .map_err(StorageError::from)?;
         if cur < SCHEMA_VERSION {
             tx.execute("DELETE FROM schema_version", [])?;
             tx.execute(

@@ -39,14 +39,46 @@ pub fn gate_count_at_or_above(counts: &BTreeMap<String, usize>, threshold: Sever
 
 fn write(path: &Path, content: &str) -> Result<(), ReportError> {
     if let Some(p) = path.parent() {
-        let _ = std::fs::create_dir_all(p);
+        if !p.as_os_str().is_empty() {
+            std::fs::create_dir_all(p)
+                .map_err(|e| ReportError::Io(p.display().to_string(), e.to_string()))?;
+        }
     }
-    std::fs::write(path, content)
-        .map_err(|e| ReportError::Io(path.display().to_string(), e.to_string()))?;
+    if std::fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err(ReportError::Io(
+            path.display().to_string(),
+            "refusing to write report through a symlink".into(),
+        ));
+    }
+    {
+        use std::io::Write;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts
+            .open(path)
+            .map_err(|e| ReportError::Io(path.display().to_string(), e.to_string()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| ReportError::Io(path.display().to_string(), e.to_string()))?;
+        }
+        f.write_all(content.as_bytes())
+            .map_err(|e| ReportError::Io(path.display().to_string(), e.to_string()))?;
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| ReportError::Io(path.display().to_string(), e.to_string()))?;
     }
     Ok(())
 }
@@ -224,7 +256,14 @@ pub fn render_html(data: &Value, version: &str) -> String {
 <p>{description}</p>
 <div class="remediation-callout"><div class="callout-title">Remediation</div>
 <div class="callout-text">{remediation}</div></div></div></div>"#,
-            sev_class = sev.to_lowercase(),
+            sev_class = match sev.to_ascii_lowercase().as_str() {
+                "critical" => "critical",
+                "high" => "high",
+                "medium" => "medium",
+                "low" => "low",
+                "info" => "info",
+                _ => "unknown",
+            },
             sev = html_escape(sev),
             title = s(&f["title"]),
             host = s(&f["host_ip"]),
@@ -289,12 +328,21 @@ pub fn render_html(data: &Value, version: &str) -> String {
 ",
             )
     };
-    let sev_kpis: Vec<String> = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"]
+    let unknown: usize = counts
+        .iter()
+        .filter(|(k, _)| !["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"].contains(&k.as_str()))
+        .map(|(_, n)| *n)
+        .sum();
+    let sev_kpis: Vec<String> = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO", "UNKNOWN"]
         .iter()
         .map(|sev| {
-            format!(
-                r#"<div class="kpi-item"><div class="kpi-value">{}</div><div class="kpi-label">{sev}</div></div>"#,
+            let n = if *sev == "UNKNOWN" {
+                unknown
+            } else {
                 counts.get(*sev).copied().unwrap_or(0)
+            };
+            format!(
+                r#"<div class="kpi-item"><div class="kpi-value">{n}</div><div class="kpi-label">{sev}</div></div>"#
             )
         })
         .collect();
@@ -408,16 +456,21 @@ mod tests {
     fn html_is_escaped_and_sarif_valid() {
         let data = json!({"status":"partial","target":"<script>x</script>","operator":"op",
             "notes":["limitation <b>"],
-            "findings":[{"title":"<img onerror=alert(1)>","severity":"HIGH",
+            "findings":[{"title":"<img onerror=alert(1)>","severity":"\"><img src=x onerror=alert(1)>",
                 "description":"d","remediation":"r","host_ip":"10.0.0.1","port":443}]});
         let html = render_html(&data, "4.0.0");
         assert!(!html.contains("<script>x</script>"));
         assert!(!html.contains("<img onerror"));
         assert!(html.contains("&lt;script&gt;"));
+        assert!(
+            !html.contains("onerror=alert(1)>"),
+            "hostile severity must not inject markup"
+        );
+        assert!(html.contains("severity-tag unknown"));
         let sarif: Value = serde_json::from_str(&render_sarif(&data, "4.0.0")).unwrap();
         assert_eq!(sarif["version"], "2.1.0");
         assert_eq!(sarif["runs"][0]["results"].as_array().unwrap().len(), 1);
-        assert_eq!(sarif["runs"][0]["results"][0]["level"], "error");
+        assert_eq!(sarif["runs"][0]["results"][0]["level"], "note");
     }
     #[test]
     fn gate_counts() {
