@@ -190,9 +190,13 @@ pub fn render_html(data: &Value, version: &str) -> String {
         scope_row("Excluded", join(&scope["exclude"])),
         scope_row("Status", data["status"].as_str().unwrap_or("").into()),
         scope_row("Offline mode", yes_no(&scope["offline"])),
-        scope_row("Credentialed", yes_no(&scope["credentialed"])),
+        scope_row("Credentialed requested", yes_no(&scope["credentialed"])),
         scope_row("Authorization attested", yes_no(&scope["authorized"])),
         scope_row("Windows assessment", yes_no(&scope["windows_assessment"])),
+        scope_row(
+            "Windows modules requested",
+            scope["windows_collect"].as_str().unwrap_or("").into(),
+        ),
         scope_row("Network ports", join(&scope["ports"])),
         scope_row("Web ports", join(&scope["web_ports"])),
         scope_row(
