@@ -110,7 +110,27 @@ impl Storage {
                 }
             }
         }
+        if std::fs::symlink_metadata(path)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            return Err(StorageError::Io(
+                "refusing to open database through a symlink".into(),
+            ));
+        }
         let existed = path.exists();
+        if !existed {
+            // Atomic create with restrictive mode before SQLite opens it.
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            opts.open(path)
+                .map_err(|e| StorageError::Io(e.to_string()))?;
+        }
         let conn = Connection::open(path)?;
         #[cfg(unix)]
         {
@@ -160,10 +180,18 @@ impl Storage {
             return Ok(());
         }
         let dest = format!("{path}.bak-v{version}");
-        if std::path::Path::new(&dest).exists() {
-            return Err(StorageError::Io(format!(
-                "backup {dest} already exists; refusing to overwrite"
-            )));
+        {
+            // Atomic create_new: no check-then-open race, no symlink follow.
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            opts.open(&dest).map_err(|e| {
+                StorageError::Io(format!("backup {dest}: {e}; refusing to overwrite"))
+            })?;
         }
         let mut dest_conn = Connection::open(&dest)?;
         #[cfg(unix)]
