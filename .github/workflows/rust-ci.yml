@@ -63,6 +63,8 @@ jobs:
 
   test:
     name: Workspace tests (${{ matrix.os }})
+    # macOS is best-effort (runner capacity); ubuntu/windows are required.
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
