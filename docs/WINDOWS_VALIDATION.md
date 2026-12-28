@@ -1,10 +1,15 @@
 # Windows Validation Status
 
-**Status: live Windows validation has NOT been performed yet.** No Windows
-Server 2019/2022, Windows 10, or Windows 11 target was available in the
-development environment. Mocked/fake-runner unit tests prove logic only;
-they do **not** prove Windows compatibility. Do not mark Windows support
-verified until the matrix below is executed and recorded here.
+**Status: live Windows validation performed on ONE real host (2026-12-28);
+full matrix still pending.** Scan 13 from a Kali VM operator against the
+owner's Windows host (OpenSSH_for_Windows_9.5, Administrator key auth,
+host-key fingerprint verified out-of-band): scan completed, Windows
+assessment ran, no limitations, findings SMB HIGH / RPC MEDIUM /
+NetBIOS MEDIUM, Risk Index 24. Exact Windows edition/build and PowerShell
+version were not recorded — to capture on next run. Server 2019/2022 and
+Win10/11 matrix below remains pending; do not claim full compatibility.
+Known issue parked by owner: wrong SSH key produced an empty report —
+to reproduce and fix before next release.
 
 ## Test infrastructure (ready)
 
