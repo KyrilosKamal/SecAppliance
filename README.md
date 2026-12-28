@@ -83,11 +83,11 @@ docker build -t secappliance .
 docker run --rm secappliance scan --help
 ```
 
-> The signature databases live in `config/` (`signatures.json`,
-> `cve_signatures.json`). They are included beside the binary in release
-> archives and copied to `~/.local/bin/config` by `scripts/install.sh`.
-> When using `cargo install`, set `SECAPPLIANCE_CONFIG_DIR` to the checkout's
-> `config/` directory or copy the two JSON files beside the installed binary.
+> The signature databases (`signatures.json`, `cve_signatures.json`) are
+> embedded in the binary, so every install method works out of the box.
+> On-disk files take precedence when present: release archives include
+> `config/` beside the binary, and `SECAPPLIANCE_CONFIG_DIR` can point to a
+> directory with custom signature files to override the embedded copies.
 
 ## Step 3 — Verify the installation
 
@@ -268,7 +268,7 @@ Cargo workspace (Tokio, Clap, Serde, Reqwest/rustls, rusqlite):
 | `SSH client … not found` at startup | Install `openssh-client`, or pass `--ssh-executable /path/to/ssh`. |
 | `Host key verification failed` | Pin the key first: verify fingerprint out-of-band, then `ssh-keyscan >> ~/.ssh/known_hosts`. Never bypass. |
 | `target is outside internal ranges` | Add `--i-have-authorization` if you are authorized to scan it. |
-| Signature warnings / no findings from banners | Run from the repo root or set `SECAPPLIANCE_CONFIG_DIR` to the `config/` folder. |
+| Signature warnings / no findings from banners | Embedded signatures are used by default; if you set `SECAPPLIANCE_CONFIG_DIR`, check it points to valid signature JSON files. |
 | TLS checks show `not_testable` | Install the `openssl` CLI for legacy protocol/cipher probes (optional). |
 | `partial` scan status | Some checks failed — see Scan Limitations in the report; the scan is honestly marked incomplete. |
 | Windows assessment `permission_restricted` | Use an authorized/admin test account; restricted modules are reported, not hidden. |
