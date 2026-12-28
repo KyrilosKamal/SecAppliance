@@ -100,17 +100,24 @@ impl Storage {
     pub fn open(path: &Path) -> Result<Self, StorageError> {
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
+                let parent_existed = parent.exists();
                 std::fs::create_dir_all(parent).map_err(|e| StorageError::Io(e.to_string()))?;
                 #[cfg(unix)]
-                {
+                if !parent_existed {
                     use std::os::unix::fs::PermissionsExt;
-                    let _ =
-                        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+                    std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700))
+                        .map_err(|e| StorageError::Io(e.to_string()))?;
                 }
             }
         }
         let existed = path.exists();
         let conn = Connection::open(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| StorageError::Io(e.to_string()))?;
+        }
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let mut store = Self { conn };
@@ -153,7 +160,18 @@ impl Storage {
             return Ok(());
         }
         let dest = format!("{path}.bak-v{version}");
+        if std::path::Path::new(&dest).exists() {
+            return Err(StorageError::Io(format!(
+                "backup {dest} already exists; refusing to overwrite"
+            )));
+        }
         let mut dest_conn = Connection::open(&dest)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| StorageError::Io(e.to_string()))?;
+        }
         let src = &self.conn;
         let backup = rusqlite::backup::Backup::new(src, &mut dest_conn)
             .map_err(|e| StorageError::Sqlite(e.to_string()))?;
