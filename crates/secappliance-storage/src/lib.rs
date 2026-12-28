@@ -160,7 +160,7 @@ impl Storage {
                 |r| r.get::<_, i64>(0),
             )
             .map(|n| n > 0)
-            .unwrap_or(false);
+            .map_err(StorageError::from)?;
         if !has {
             return Ok(0);
         }
@@ -203,9 +203,12 @@ impl Storage {
         let src = &self.conn;
         let backup = rusqlite::backup::Backup::new(src, &mut dest_conn)
             .map_err(|e| StorageError::Sqlite(e.to_string()))?;
-        backup
-            .run_to_completion(100, std::time::Duration::from_millis(10), None)
-            .map_err(|e| StorageError::Sqlite(e.to_string()))?;
+        if let Err(e) = backup.run_to_completion(100, std::time::Duration::from_millis(10), None) {
+            drop(backup);
+            drop(dest_conn);
+            let _ = std::fs::remove_file(&dest);
+            return Err(StorageError::Sqlite(e.to_string()));
+        }
         Ok(())
     }
 
@@ -220,7 +223,7 @@ impl Storage {
                 [],
                 |r| r.get(0),
             )
-            .unwrap_or(0);
+            .map_err(StorageError::from)?;
         if cur < SCHEMA_VERSION {
             tx.execute("DELETE FROM schema_version", [])?;
             tx.execute(
